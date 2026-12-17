@@ -124,7 +124,7 @@ a2 = "Hi, World!" // Error
 a3 = "Hello, World!"
 b3 = @a3 // COPY a3 value, allows for editing of a3 while not editing b3's value too
 
-a3 = "Hi, World!" // Valid :D
+a3 = "Hi, World!" // Valid
 
 a4 = "Hello, World!"
 b4 = a4.. // TRAILING a4 value, allows for editing of a4, but edits all values also using it

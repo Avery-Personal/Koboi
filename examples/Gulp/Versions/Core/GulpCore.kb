@@ -1,0 +1,93 @@
+/*
+
+    Copyright 2026 © AveriC
+
+    Koboi Standardized Syntax Version 0.1a01
+
+    This is the DUMP file for Koboi. This means that it is a DUMP of all features of Koboi, to keep track of what it has, capabilities, etc.
+    This file is NOT compilable for standard Koboi, & WILL error; all shown cases of runtime situations (c += 1), does NOT work, as not inside of a function/callable context.
+    Although not everything is of need to be in a function, like main entrypoint, things like initialization, compiler flags, worlds, etc., are possible.
+
+    This is the core Koboi Standardized Syntax, made for the bootstrap version of the new edition and rewrite towards Koboi.
+    The KSSV Core (0.x) strips all QoL and nonessential features. The core version also uses exceptions to work around and cut corners during development, I.E multi-file compilation.
+
+*/
+
+x = 5 // Scope level inferred variable
+int xx = 7 // Declaration-first, integer variable
+xxx : int = 9 // Constraint integer variable
+
+const READ = "Don't edit me." // Constant Variable
+static Calls = 0 // Static variable
+
+a = "Hello, World!"
+b = a // A is now invalid due to ownership
+
+print(a) // Error
+
+a2 = "Hello, World!"
+b2 = &a // BORROW a2 value, cannot edit a2 due to such
+
+a2 = "Hi, World!" // Error
+
+int c = 5
+int v = 7
+
+struct Person {
+    Name : String
+    Age : int
+}
+
+if v > c {
+    pln("V is greater then C")
+
+    c += 1
+
+    if v > c {
+        pln("V is still greater then C")
+    }
+}
+
+for i=0, i < 5, i += 1 {
+    pln(i)
+}
+
+while v > c {
+    static iteration = 0
+
+    if iteration >= 50 {
+        break
+    }
+
+    iteration += 1
+}
+
+enum Result {
+    OK,
+    ERROR
+}
+
+Result _Result = OK
+
+IntegerList : [int, 3] = {2, 9, 42}
+SlicedFloatList : [float] = {8.4, 9.6, 12.52, 123.45}
+Point : [int, 2] = {2, 7}
+
+ArrayCall = 2
+
+// Basic matching
+match _Result {
+    OK >> pln("Ok"),
+    ERROR >> pln("ERROR")
+}
+
+// Functions are dynamic, just use the 'fn' keyword, and it automatically knows what to return; static types aren't needed, good for explicit function though
+fn Add(a : int, b : int) {
+    return a + b
+}
+
+fn Main() {
+    Sum = Add(3, 7)
+
+    print(Sum)
+}
