@@ -174,12 +174,6 @@ void LexerSkipWC(Lexer *_Lexer) {
 }
 
 static void ApplyTokenContext(Lexer *_Lexer, Token *_Token) {
-    if (_Lexer -> Context.UnsafeDepth > 0)
-        _Token -> Flags |= TOKEN_FLAG_OPERATOR << 8;
-
-    if (_Lexer -> Context.MacroDepth > 0)
-        _Token -> Flags |= TOKEN_FLAG_KEYWORD << 9;
-
     if (_Lexer -> Context.MatchDepth > 0)
         _Token -> Flags |= TOKEN_FLAG_BINARY << 10;
 }
@@ -294,19 +288,9 @@ char LexerNext(Lexer *_Lexer) {
         case '{':
             _Lexer -> BraceDepth++;
 
-            if (_Lexer -> InUnsafe) {
-                _Lexer -> Context.UnsafeDepth++;
-                _Lexer -> InUnsafe = 0;
-            }
-
             if (_Lexer -> InMatch) {
                 _Lexer -> Context.MatchDepth++;
                 _Lexer -> InMatch = 0;
-            }
-
-            if (_Lexer -> InMacro) {
-                _Lexer -> Context.MacroDepth++;
-                _Lexer -> InMacro = 0;
             }
 
             break;
@@ -314,14 +298,8 @@ char LexerNext(Lexer *_Lexer) {
         case '}':
             _Lexer -> BraceDepth--;
 
-            if (_Lexer -> Context.UnsafeDepth > 0)
-                _Lexer -> Context.UnsafeDepth--;
-
             if (_Lexer -> Context.MatchDepth > 0)
                 _Lexer -> Context.MatchDepth--;
-
-            if (_Lexer -> Context.MacroDepth > 0)
-                _Lexer -> Context.MacroDepth--;
 
             break;
 

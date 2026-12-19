@@ -169,8 +169,6 @@
     } LexerError;
 
     typedef struct {
-        int UnsafeDepth;
-        int MacroDepth;
         int MatchDepth;
     } LexerContext;
 
@@ -221,8 +219,6 @@
         int ParenDepth;
         int BracketDepth;
 
-        int InMacro;
-        int InUnsafe;
         int InMatch;
 
         LexerContext Context;
