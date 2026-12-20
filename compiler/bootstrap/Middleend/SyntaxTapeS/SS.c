@@ -169,18 +169,7 @@ SSContext *SSContextCreate(TokenStream *Tokens, SSProgram *Program) {
 }
 
 void SSContextDestroy(SSContext *Context) {
-    if (!Context)
-        return;
-
-    Context -> Tokens = NULL;
-    Context -> Program = NULL;
-
-    Context -> LoopDepth = 0;
-
-    Context -> CurrentScope = 0;
-    Context -> NextScope = 0;
-
-    Context -> PanicMode = 0;
+    free(Context);
 }
 
 static void Emit(SSProgram *Program, SSOp Op, SSOperand Destination, SSOperand S1, SSOperand S2) {
@@ -1417,7 +1406,6 @@ static int MatchSeparator(SSContext *Context) {
     return Match(Context, TOKEN_COMMA) || Match(Context, TOKEN_SEMICOLON);
 }
 
-/* for <init>, <condition>, <step> { body }, every part optional (';' also works as a separator) */
 int LowerFor(SSContext *Context) {
     Advance(Context);
 
@@ -1572,10 +1560,6 @@ static int LowerMatch(SSContext *Context) {
 
     return 1;
 }
-
-/* ---------------------------------------------------------------------- */
-/* Statements / functions                                                 */
-/* ---------------------------------------------------------------------- */
 
 static int SkipDeclaration(SSContext *Context) {
     Advance(Context);
@@ -1833,10 +1817,6 @@ SSProgram *LowerSS(TokenStream *Tokens) {
 
     return Program;
 }
-
-/* ---------------------------------------------------------------------- */
-/* Printing                                                               */
-/* ---------------------------------------------------------------------- */
 
 void SSOperandToString(SSOperand Op, char *Buffer, size_t Size) {
     switch (Op.Type) {

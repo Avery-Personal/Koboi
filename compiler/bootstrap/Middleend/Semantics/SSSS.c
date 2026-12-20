@@ -5,7 +5,8 @@
 
 #include "SSSS.h"
 
-#define SS_DEBUG 0
+#define SS_DECL_STATIC 1
+#define SS_DECL_CONST 2
 
 static int IsPascalCase(const char *String) {
     if (!String || !isupper(String[0]))
@@ -43,18 +44,38 @@ static int IsUpperSnakeCase(const char *String) {
     return 1;
 }
 
-static void AddSymbol(SSSSContext *Context, const char *Name, uint32_t Traits, uint32_t Line, uint32_t Column) {
+static void CopySlice(SSSlice Name, char *Buffer, size_t Size) {
+    size_t Length = Name.Length < Size - 1 ? Name.Length : Size - 1;
+
+    memcpy(Buffer, Name.Start, Length);
+
+    Buffer[Length] = '\0';
+}
+
+static void AddSymbol(SSSSContext *Context, SSSlice Name, uint32_t Traits, uint32_t Line, uint32_t Column) {
     if (Context -> SymbolCount >= Context -> SymbolCapacity) {
-        Context -> SymbolCapacity = Context -> SymbolCapacity == 0 ? 64 : Context -> SymbolCapacity * 2;
-        Context -> Symbols = realloc(Context -> Symbols, Context -> SymbolCapacity  *sizeof(SSSSSymbol));
+        size_t NewCapacity = Context -> SymbolCapacity == 0 ? 64 : Context -> SymbolCapacity * 2;
+
+        SSSSSymbol *Grown = realloc(Context -> Symbols, NewCapacity * sizeof(SSSSSymbol));
+        if (!Grown) {
+            fprintf(stderr, "[SSSS] out of memory\n");
+
+            exit(1);
+        }
+
+        Context -> Symbols = Grown;
+        Context -> SymbolCapacity = NewCapacity;
     }
 
     if (Context -> EnforceNamingConventions) {
+        char Buffer[128];
+
+        CopySlice(Name, Buffer, sizeof(Buffer));
+
         if (Traits & SSSS_TRAIT_CONST) {
-            if (!IsUpperSnakeCase(Name)) {
+            if (!IsUpperSnakeCase(Buffer))
                 ReportWarning(Context, Line, Column, "Constants should be UPPER_SNAKE_CASE.");
-            }
-        } else if (!IsCamelCase(Name) && !IsPascalCase(Name)) {
+        } else if (!IsCamelCase(Buffer) && !IsPascalCase(Buffer)) {
             ReportWarning(Context, Line, Column, "Variables should be camelCase or PascalCase.");
         }
     }
@@ -74,10 +95,8 @@ static SSSSSymbol *FindSymbol(SSSSContext *Context, SSSlice Name) {
     for (int i = Context -> SymbolCount - 1; i >= 0; i--) {
         SSSSSymbol *Symbol = &Context -> Symbols[i];
 
-        size_t SymbolLength = strlen(Symbol -> Name);
-        if (SymbolLength == Name.Length && memcmp(Symbol -> Name, Name.Start, Name.Length) == 0) {
+        if (Symbol -> Name.Length == Name.Length && memcmp(Symbol -> Name.Start, Name.Start, Name.Length) == 0)
             return Symbol;
-        }
     }
 
     return NULL;
@@ -85,6 +104,8 @@ static SSSSSymbol *FindSymbol(SSSSContext *Context, SSSlice Name) {
 
 SSSSContext *CreateContext() {
     SSSSContext *Context = malloc(sizeof(SSSSContext));
+    if (!Context)
+        return NULL;
 
     Context -> Symbols = NULL;
     Context -> SymbolCount = 0;
@@ -135,10 +156,12 @@ static void CheckOperandRead(SSSSContext *Context, SSOperand Op, uint32_t Line, 
             ReportError(Context, Line, Column, "Use of uninitialized variable.");
             
             break;
+
         case SSSS_LIFECYCLE_MOVED:
             ReportError(Context, Line, Column, "Use of MOVED variable. Ownership was already transferred.");
             
             break;
+
         case SSSS_LIFECYCLE_FREED:
             ReportError(Context, Line, Column, "Use of FREED variable. Memory is dead.");
             
@@ -148,31 +171,38 @@ static void CheckOperandRead(SSSSContext *Context, SSOperand Op, uint32_t Line, 
     }
 }
 
-static void HandleScopeEnd(SSSSContext *Context, uint32_t Line, uint32_t Column) {
-    for (int i = Context -> SymbolCount - 1; i >= 0; i--) {
-        SSSSSymbol *Symbol = &Context -> Symbols[i];
-        
-        if (Symbol -> ScopeDepth == Context -> CurrentScopeDepth) {
-            if (Context -> StrictLinearChecking && (Symbol -> Traits & SSSS_TRAIT_LINEAR)) {
-                if (Symbol -> UseCount != 1) {
-                    char buf[256];
+static void ReleaseScopeSymbols(SSSSContext *Context, uint32_t Line, uint32_t Column) {
+    while (Context -> SymbolCount > 0) {
+        SSSSSymbol *Symbol = &Context -> Symbols[Context -> SymbolCount - 1];
 
-                    snprintf(buf, sizeof(buf), "Linear variable '%s' must be used exactly once. Used %u times.", Symbol -> Name, Symbol -> UseCount);
-                    ReportError(Context, Line, Column, buf);
-                }
-            }
-            
-            Context -> SymbolCount--; 
-        } else {
+        if (Symbol -> ScopeDepth != Context -> CurrentScopeDepth)
             break;
+
+        if (Context -> StrictLinearChecking && (Symbol -> Traits & SSSS_TRAIT_LINEAR) && Symbol -> UseCount != 1) {
+            char Buffer[256];
+
+            snprintf(Buffer, sizeof(Buffer), "Linear variable '%.*s' must be used exactly once. Used %u times.", (int) Symbol -> Name.Length, Symbol -> Name.Start, Symbol -> UseCount);
+
+            ReportError(Context, Line, Column, Buffer);
         }
+
+        Context -> SymbolCount--;
     }
-    Context -> CurrentScopeDepth--;
+}
+
+static void HandleScopeEnd(SSSSContext *Context, uint32_t Line, uint32_t Column) {
+    ReleaseScopeSymbols(Context, Line, Column);
+
+    if (Context -> CurrentScopeDepth > 0)
+        Context -> CurrentScopeDepth--;
 }
 
 int AnalyzeProgram(SSSSContext *Context, SSProgram *Program) {
     for (size_t i = 0; i < Program -> Count; i++) {
         SSInstruction *Instruction = &Program -> Instructions[i];
+
+        uint32_t Line = Instruction -> Line;
+        uint32_t Column = Instruction -> Column;
         
         switch (Instruction -> Op) {
             case SS_OP_SCOPE_BEGIN:
@@ -181,7 +211,42 @@ int AnalyzeProgram(SSSSContext *Context, SSProgram *Program) {
                 break;
                 
             case SS_OP_SCOPE_END:
-                HandleScopeEnd(Context, Instruction -> Line, Instruction -> Column);
+                HandleScopeEnd(Context, Line, Column);
+
+                break;
+
+            case SS_OP_DECLARE: {
+                uint32_t Traits = SSSS_TRAIT_NORMAL;
+
+                if (Instruction -> Source2.Type == SS_OPERAND_CONSTANT) {
+                    if (Instruction -> Source2.Constant.Int & SS_DECL_STATIC)
+                        Traits |= SSSS_TRAIT_STATIC;
+
+                    if (Instruction -> Source2.Constant.Int & SS_DECL_CONST)
+                        Traits |= SSSS_TRAIT_CONST;
+                }
+
+                if (Context -> CurrentScopeDepth == 0)
+                    Traits |= SSSS_TRAIT_GLOBAL;
+
+                AddSymbol(Context, Instruction -> Destination.Variable, Traits, Line, Column);
+
+                break;
+            }
+
+            case SS_OP_PARAM: {
+                AddSymbol(Context, Instruction -> Destination.Variable, SSSS_TRAIT_NORMAL, Line, Column);
+
+                SSSSSymbol *Parameter = FindSymbol(Context, Instruction -> Destination.Variable);
+                if (Parameter)
+                    Parameter -> State = SSSS_LIFECYCLE_OWNED;
+
+                break;
+            }
+
+            case SS_OP_LOAD:
+            case SS_OP_ADDR_OF:
+                CheckOperandRead(Context, Instruction -> Source1, Line, Column);
 
                 break;
 
@@ -190,25 +255,23 @@ int AnalyzeProgram(SSSSContext *Context, SSProgram *Program) {
                     SSSSSymbol *Destination = FindSymbol(Context, Instruction -> Destination.Variable);
 
                     if (!Destination) {
-                        // TODO: Implement SSSlice into AddSymbol
-                        AddSymbol(Context, Instruction -> Destination.Variable.Start, SSSS_TRAIT_NORMAL, Instruction -> Line, Instruction -> Column);
-                        
-                        Destination = FindSymbol(Context, Instruction -> Destination.Variable);
-                    } else {
-                        if (Destination -> Traits & SSSS_TRAIT_CONST) {
-                            ReportError(Context, Instruction -> Line, Instruction -> Column, "Cannot reassign a CONST variable.");
-                        }
+                        ReportError(Context, Line, Column, "Assignment to undeclared variable.");
+
+                        break;
                     }
+
+                    if ((Destination -> Traits & SSSS_TRAIT_CONST) && Destination -> State != SSSS_LIFECYCLE_UNINITIALIZED)
+                        ReportError(Context, Line, Column, "Cannot reassign a CONST variable.");
 
                     Destination -> State = SSSS_LIFECYCLE_OWNED;
                 }
-                CheckOperandRead(Context, Instruction -> Source1, Instruction -> Line, Instruction -> Column);
+                CheckOperandRead(Context, Instruction -> Source1, Line, Column);
 
                 break;
             }
 
             case SS_OP_MOVE: {
-                CheckOperandRead(Context, Instruction -> Source1, Instruction -> Line, Instruction -> Column);
+                CheckOperandRead(Context, Instruction -> Source1, Line, Column);
                 
                 if (Instruction -> Source1.Type == SS_OPERAND_VARIABLE) {
                     SSSSSymbol *Source = FindSymbol(Context, Instruction -> Source1.Variable);
@@ -219,27 +282,26 @@ int AnalyzeProgram(SSSSContext *Context, SSProgram *Program) {
                 if (Instruction -> Destination.Type == SS_OPERAND_VARIABLE) {
                     SSSSSymbol *Destination = FindSymbol(Context, Instruction -> Destination.Variable);
                     if (!Destination) {
-                        // TODO: Implement SSSlice into AddSymbol
-                        AddSymbol(Context, Instruction -> Destination.Variable.Start, SSSS_TRAIT_NORMAL, Instruction -> Line, Instruction -> Column);
+                        AddSymbol(Context, Instruction -> Destination.Variable, SSSS_TRAIT_NORMAL, Line, Column);
                         
                         Destination = FindSymbol(Context, Instruction -> Destination.Variable);
                     }
                     
-                    Destination -> State = SSSS_LIFECYCLE_OWNED;
+                    if (Destination)
+                        Destination -> State = SSSS_LIFECYCLE_OWNED;
                 }
 
                 break;
             }
 
             case SS_OP_FREE: {
-                CheckOperandRead(Context, Instruction -> Source1, Instruction -> Line, Instruction -> Column);
+                CheckOperandRead(Context, Instruction -> Source1, Line, Column);
 
                 if (Instruction -> Source1.Type == SS_OPERAND_VARIABLE) {
                     SSSSSymbol *Source = FindSymbol(Context, Instruction -> Source1.Variable);
                     if (Source) {
-                        if (Source -> State == SSSS_LIFECYCLE_FREED) {
-                            ReportError(Context, Instruction -> Line, Instruction -> Column, "Double free detected.");
-                        }
+                        if (Source -> State == SSSS_LIFECYCLE_FREED)
+                            ReportError(Context, Line, Column, "Double free detected.");
 
                         Source -> State = SSSS_LIFECYCLE_FREED;
                     }
@@ -252,8 +314,8 @@ int AnalyzeProgram(SSSSContext *Context, SSProgram *Program) {
             case SS_OP_SUB:
             case SS_OP_MUL:
             case SS_OP_DIV:
-                CheckOperandRead(Context, Instruction -> Source1, Instruction -> Line, Instruction -> Column);
-                CheckOperandRead(Context, Instruction -> Source2, Instruction -> Line, Instruction -> Column);
+                CheckOperandRead(Context, Instruction -> Source1, Line, Column);
+                CheckOperandRead(Context, Instruction -> Source2, Line, Column);
 
                 break;
 
@@ -261,11 +323,9 @@ int AnalyzeProgram(SSSSContext *Context, SSProgram *Program) {
         }
     }
 
-    if (Context -> CurrentScopeDepth == 0 && Context -> SymbolCount > 0) {
-        HandleScopeEnd(Context, 0, 0);
-    }
+    ReleaseScopeSymbols(Context, 0, 0);
 
-    #if SS_DEBUG
+    #ifdef SS_DEBUG
         printf("[SSSS] Analysis Complete. Errors: %u, Warnings: %u\n", Context -> ErrorCount, Context -> WarningCount);
     #endif
 

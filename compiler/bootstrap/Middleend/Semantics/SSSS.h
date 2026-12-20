@@ -21,7 +21,7 @@
     } SSSSVariableTraits;
 
     typedef struct {
-        const char *Name;
+        SSSlice Name;
 
         SSSSLifecycleState State;
         uint32_t Traits;

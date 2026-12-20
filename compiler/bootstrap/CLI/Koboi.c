@@ -65,7 +65,7 @@ int main(int argc, char **argv) {
     }
 
     int __SSSS_ERROR__ = AnalyzeProgram(__SYNTAX_TAPES_SEMANTICS_SYSTEM__, __SYNTAX_TAPES__);
-    if (__SSSS_ERROR__ != 0) {
+    if (!__SSSS_ERROR__) {
         DestroyContext(__SYNTAX_TAPES_SEMANTICS_SYSTEM__);
         SSDestroy(__SYNTAX_TAPES__);
 
