@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define SS_DEBUG
 #include "KoboiC.h"
 
 char *ReadFile(const char *Path) {
@@ -46,16 +47,33 @@ int main(int argc, char **argv) {
 
     TokenStream __TOKENS__ = Tokenize(&__LEXER__);
 
-    //Parser __PARSER__ = CreateParser(&__TOKENS__);
-    //ASTProgram *__AST__ = ParseProgram(&__PARSER__);
-    //SSProgram *__SYNTAX_TAPES__ = LowerSS(__AST__);
-    //SSSSContext *__SYNTAX_TAPES_SEMANTICS_SYSTEM__ = CreateContext();
+    SSProgram *__SYNTAX_TAPES__ = LowerSS(&__TOKENS__);
+    if (!__SYNTAX_TAPES__) {
+        free(Source);
 
-    ///int __SSSS_ERROR__ = AnalyzeProgram(__SYNTAX_TAPES_SEMANTICS_SYSTEM__, __SYNTAX_TAPES__);
+        return 1;
+    }
 
-    //if (__PARSER__.HasError) {
-    //    return 1;
-    //}
+    SSSSContext *__SYNTAX_TAPES_SEMANTICS_SYSTEM__ = CreateContext();
+    if (!__SYNTAX_TAPES_SEMANTICS_SYSTEM__) {
+        SSDestroy(__SYNTAX_TAPES__);
+
+        free(__SYNTAX_TAPES__);
+        free(Source);
+
+        return 1;
+    }
+
+    int __SSSS_ERROR__ = AnalyzeProgram(__SYNTAX_TAPES_SEMANTICS_SYSTEM__, __SYNTAX_TAPES__);
+    if (__SSSS_ERROR__ != 0) {
+        DestroyContext(__SYNTAX_TAPES_SEMANTICS_SYSTEM__);
+        SSDestroy(__SYNTAX_TAPES__);
+
+        free(__SYNTAX_TAPES__);
+        free(Source);
+
+        return 1;
+    }
 
     //KVMConfiguration __KOBOI_VIRTUAL_MACHINE_CONFIGURATION__ = {0};
 
