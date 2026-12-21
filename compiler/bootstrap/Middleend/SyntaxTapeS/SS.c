@@ -1605,6 +1605,60 @@ static int SkipDeclaration(SSContext *Context) {
     return 0;
 }
 
+static int LowerEnum(SSContext *Context) {
+    Advance(Context);
+
+    if (!Check(Context, TOKEN_IDENTIFIER) && !Check(Context, TOKEN_IDENTIFIER_SPECIAL)) {
+        ReportError(Context, "expected enum name");
+
+        return 0;
+    }
+
+    Token *Name = Advance(Context);
+
+    if (!Consume(Context, TOKEN_LBRACE, "expected '{' after enum name"))
+        return 0;
+
+    SkipTerminators(Context);
+
+    int64_t Value = 0;
+
+    while (!Check(Context, TOKEN_RBRACE) && !Check(Context, TOKEN_EOF)) {
+        if (!Check(Context, TOKEN_IDENTIFIER) && !Check(Context, TOKEN_IDENTIFIER_SPECIAL)) {
+            ReportError(Context, "expected enum member name");
+
+            return 0;
+        }
+
+        Token *Member = Advance(Context);
+
+        if (Match(Context, TOKEN_EQUAL)) {
+            if (!Check(Context, TOKEN_INT_LITERAL)) {
+                ReportError(Context, "enum member value must be an integer literal");
+
+                return 0;
+            }
+
+            Value = (int64_t) Advance(Context) -> Literal.Int;
+        }
+
+        SSOperand Variable = OperandVariable(Member -> Start, Member -> Length);
+
+        int Register = NewTemporary();
+
+        Emit(Context -> Program, SS_OP_DECLARE, Variable, OperandType(Name -> Start, Name -> Length), OperandConstantInt(SS_DECL_CONST));
+        Emit(Context -> Program, SS_OP_CONST, OperandRegister(Register), OperandConstantInt(Value++), OperandNone());
+        Emit(Context -> Program, SS_OP_STORE, Variable, OperandRegister(Register), OperandNone());
+
+        DeclareSymbol(Context, Member -> Start, Member -> Length);
+
+        Match(Context, TOKEN_COMMA);
+        SkipTerminators(Context);
+    }
+
+    return Consume(Context, TOKEN_RBRACE, "expected '}' after enum members");
+}
+
 int LowerStatement(SSContext *Context) {
     SkipTerminators(Context);
 
@@ -1622,9 +1676,8 @@ int LowerStatement(SSContext *Context) {
         case TOKEN_RETURN: return LowerReturn(Context) && EndStatement(Context);
         case TOKEN_BREAK: return LowerBreak(Context) && EndStatement(Context);
 
-        case TOKEN_ENUM:
-        case TOKEN_STRUCT:
-            return SkipDeclaration(Context);
+        case TOKEN_ENUM: return LowerEnum(Context);
+        case TOKEN_STRUCT: return SkipDeclaration(Context);
 
         case TOKEN_FUNCTION:
             ReportError(Context, "functions must be declared at the top level");
