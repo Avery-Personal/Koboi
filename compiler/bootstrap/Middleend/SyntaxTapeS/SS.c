@@ -356,6 +356,13 @@ static Token *PeekAhead(SSContext *Context, size_t Distance) {
     return &Tokens -> Data[Index];
 }
 
+static int LineBreakBefore(SSContext *Context) {
+    if (Context -> Tokens -> Cursor == 0)
+        return 0;
+
+    return Peek(Context) -> Line > Previous(Context) -> Line;
+}
+
 int Check(SSContext *Context, TokenType Type) {
     return Peek(Context) -> Type == Type;
 }
@@ -403,14 +410,19 @@ static void SkipTerminators(SSContext *Context) {
 }
 
 static void Synchronize(SSContext *Context) {
+    size_t Start = Context -> Tokens -> Cursor;
+
     while (!Check(Context, TOKEN_EOF)) {
-        if (Check(Context, TOKEN_NEWLINE) || Check(Context, TOKEN_SEMICOLON)) {
+        if (Check(Context, TOKEN_SEMICOLON)) {
             Advance(Context);
 
             break;
         }
 
         if (Check(Context, TOKEN_RBRACE))
+            break;
+
+        if (Context -> Tokens -> Cursor > Start && LineBreakBefore(Context))
             break;
 
         Advance(Context);
@@ -420,13 +432,13 @@ static void Synchronize(SSContext *Context) {
 }
 
 static int EndStatement(SSContext *Context) {
-    if (Check(Context, TOKEN_NEWLINE) || Check(Context, TOKEN_SEMICOLON)) {
+    if (Check(Context, TOKEN_SEMICOLON)) {
         Advance(Context);
 
         return 1;
     }
 
-    if (Check(Context, TOKEN_RBRACE) || Check(Context, TOKEN_EOF))
+    if (Check(Context, TOKEN_RBRACE) || Check(Context, TOKEN_EOF) || LineBreakBefore(Context))
         return 1;
 
     ReportError(Context, "expected end of statement");
@@ -610,6 +622,9 @@ int LowerBinary(SSContext *Context, int Precedence) {
         return -1;
 
     while (1) {
+        if (LineBreakBefore(Context))
+            break;
+
         TokenType Type = Peek(Context) -> Type;
 
         int Current = BinaryPrecedence(Type);
@@ -711,20 +726,17 @@ int LowerLiteral(SSContext *Context) {
 
     switch (Literal -> Type) {
         case TOKEN_INT_LITERAL:
-            Constant = OperandConstantInt(ParseInt(Literal));
+            Constant = OperandConstantInt(Literal -> Literal.Int);
 
             break;
 
         case TOKEN_FLOAT_LITERAL:
-            Constant = OperandConstantFloat(ParseFloat(Literal));
+            Constant = OperandConstantFloat(Literal -> Literal.Float);
 
             break;
 
         case TOKEN_STRING_LITERAL: {
-            uint32_t Length = Literal -> Length >= 2 ? Literal -> Length - 2 : 0;
-            const char *Source = Literal -> Length >= 2 ? Literal -> Start + 1 : Literal -> Start;
-
-            char *Decoded = DecodeString(Source, Length);
+            char *Decoded = DecodeString(Literal -> Start, Literal -> Length);
 
             Constant = OperandConstantString(Decoded ? Decoded : "");
 
@@ -734,12 +746,7 @@ int LowerLiteral(SSContext *Context) {
         }
 
         case TOKEN_CHAR_LITERAL: {
-            char Character = 0;
-
-            if (Literal -> Length >= 3)
-                Character = Literal -> Start[1] == '\\' && Literal -> Length >= 4 ? DecodeEscape(Literal -> Start[2]) : Literal -> Start[1];
-
-            Constant = OperandConstantChar(Character);
+            Constant = OperandConstantChar(Literal -> Literal.Int);
 
             break;
         }
@@ -831,7 +838,7 @@ int LowerIdentifierExpression(SSContext *Context) {
     while (Check(Context, TOKEN_DOUBLE_COLON)) {
         Advance(Context);
 
-        if (!Check(Context, TOKEN_IDENTIFIER) && !Check(Context, TOKEN_IDENTIFIER_SPECIAL)) {
+        if (Check(Context, TOKEN_LPAREN) && !LineBreakBefore(Context)) {
             ReportError(Context, "expected identifier after '::'");
 
             return -1;
@@ -939,6 +946,9 @@ int LowerPrimary(SSContext *Context) {
         return -1;
 
     while (1) {
+        if (LineBreakBefore(Context))
+            break;
+
         if (Check(Context, TOKEN_LBRACKET)) {
             Advance(Context);
             SkipNewlines(Context);
@@ -1047,9 +1057,11 @@ static int IsDeclarationAhead(SSContext *Context) {
         return 1;
 
     if (Type == TOKEN_IDENTIFIER || Type == TOKEN_IDENTIFIER_SPECIAL) {
-        TokenType Next = PeekAhead(Context, 1) -> Type;
+        Token *Next = PeekAhead(Context, 1);
+        if (Next -> Line != Peek(Context) -> Line)
+            return 0;
 
-        return Next == TOKEN_IDENTIFIER || Next == TOKEN_IDENTIFIER_SPECIAL || Next == TOKEN_COLON;
+        return Next -> Type == TOKEN_IDENTIFIER || Next -> Type == TOKEN_IDENTIFIER_SPECIAL || Next -> Type == TOKEN_COLON;
     }
 
     return 0;
@@ -1059,13 +1071,19 @@ static int IsAssignmentAhead(SSContext *Context) {
     int Depth = 0;
 
     for (size_t i = 0; ; i++) {
+        Token *Current = PeekAhead(Context, i);
         TokenType Type = PeekAhead(Context, i) -> Type;
 
         if (Type == TOKEN_EOF || Type == TOKEN_SEMICOLON || Type == TOKEN_LBRACE || Type == TOKEN_RBRACE)
             return 0;
 
-        if (Type == TOKEN_NEWLINE && Depth == 0)
-            return 0;
+        if (Depth == 0) {
+            if (Type == TOKEN_NEWLINE || Type == TOKEN_COMMA || Type == TOKEN_MATCH_ARROW)
+                return 0;
+
+            if (i > 0 && Current -> Line > PeekAhead(Context, i - 1) -> Line)
+                return 0;
+        }
 
         if (Type == TOKEN_LPAREN || Type == TOKEN_LBRACKET)
             Depth++;
@@ -1293,7 +1311,7 @@ int LowerBlock(SSContext *Context) {
 int LowerReturn(SSContext *Context) {
     Advance(Context);
 
-    if (Check(Context, TOKEN_NEWLINE) || Check(Context, TOKEN_SEMICOLON) || Check(Context, TOKEN_RBRACE) || Check(Context, TOKEN_EOF)) {
+    if (Check(Context, TOKEN_NEWLINE) || Check(Context, TOKEN_SEMICOLON) || Check(Context, TOKEN_RBRACE) || Check(Context, TOKEN_EOF) || LineBreakBefore(Context)) {
         Emit(Context -> Program, SS_OP_RET, OperandNone(), OperandNone(), OperandNone());
 
         return 1;
@@ -1770,6 +1788,20 @@ SSProgram *LowerSS(TokenStream *Tokens) {
     SkipTerminators(Context);
 
     while (!Check(Context, TOKEN_EOF)) {
+        size_t Before = Tokens -> Cursor;
+
+        if (Check(Context, TOKEN_RBRACE)) {
+            ReportError(Context, "unexpected '}'");
+
+            Advance(Context);
+
+            Context -> PanicMode = 0;
+
+            SkipTerminators(Context);
+
+            continue;
+        }
+
         int Success;
 
         if (Check(Context, TOKEN_FUNCTION)) {
@@ -1792,6 +1824,9 @@ SSProgram *LowerSS(TokenStream *Tokens) {
         }
 
         SkipTerminators(Context);
+
+        if (Tokens -> Cursor == Before && !Check(Context, TOKEN_EOF))
+            Advance(Context);
     }
 
     Emit(Program, SS_OP_RET, OperandNone(), OperandNone(), OperandNone());
