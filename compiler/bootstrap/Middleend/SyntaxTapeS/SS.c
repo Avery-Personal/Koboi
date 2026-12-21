@@ -24,11 +24,19 @@ static int LowerSimpleStatement(SSContext *Context);
 #define SS_DECL_STATIC 1
 #define SS_DECL_CONST 2
 
+#define SS_FREE_SCOPE 1
+#define SS_FREE_OVERWRITE 2
+
 typedef struct {
     const char *Start;
     uint32_t Length;
 
     uint32_t Scope;
+
+    SSOwnershipKind Kind;
+
+    int Pinned;
+    int IsEnumType;
 } SSSymbol;
 
 static SSSymbol *Symbols = NULL;
@@ -36,16 +44,20 @@ static SSSymbol *Symbols = NULL;
 static size_t SymbolCount = 0;
 static size_t SymbolCapacity = 0;
 
-static int IsDeclared(const char *Name, uint32_t Length) {
+static SSSymbol *FindSymbolEntry(const char *Name, uint32_t Length) {
     for (size_t i = SymbolCount; i > 0; i--) {
         if (Symbols[i - 1].Length == Length && memcmp(Symbols[i - 1].Start, Name, Length) == 0)
-            return 1;
+            return &Symbols[i - 1];
     }
 
-    return 0;
+    return NULL;
 }
 
-static void DeclareSymbol(SSContext *Context, const char *Name, uint32_t Length) {
+static int IsDeclared(const char *Name, uint32_t Length) {
+    return FindSymbolEntry(Name, Length) != NULL;
+}
+
+static SSSymbol *DeclareSymbol(SSContext *Context, const char *Name, uint32_t Length, SSOwnershipKind Kind, int Pinned) {
     if (SymbolCount >= SymbolCapacity) {
         size_t NewCapacity = SymbolCapacity ? SymbolCapacity * 2 : 64;
 
@@ -60,11 +72,16 @@ static void DeclareSymbol(SSContext *Context, const char *Name, uint32_t Length)
         SymbolCapacity = NewCapacity;
     }
 
-    Symbols[SymbolCount].Start = Name;
-    Symbols[SymbolCount].Length = Length;
-    Symbols[SymbolCount].Scope = Context -> CurrentScope;
+    SSSymbol *Entry = &Symbols[SymbolCount++];
 
-    SymbolCount++;
+    Entry -> Start = Name;
+    Entry -> Length = Length;
+    Entry -> Scope = Context -> CurrentScope;
+    Entry -> Kind = Kind;
+    Entry -> Pinned = Pinned;
+    Entry -> IsEnumType = 0;
+
+    return Entry;
 }
 
 static void ReleaseSymbols(uint32_t Scope) {
@@ -487,6 +504,15 @@ static uint32_t BeginScope(SSContext *Context, uint32_t *Outer) {
 }
 
 static void EndScope(SSContext *Context, uint32_t Scope, uint32_t Outer) {
+    for (size_t i = SymbolCount; i > 0; i--) {
+        SSSymbol *Entry = &Symbols[i - 1];
+        if (Entry -> Scope != Scope)
+            break;
+
+        if (Entry -> Kind == SS_KIND_OWNED && !Entry -> Pinned)
+            Emit(Context -> Program, SS_OP_FREE, OperandNone(), OperandVariable(Entry -> Start, Entry -> Length), OperandConstantInt(SS_FREE_SCOPE));
+    }
+
     Emit(Context -> Program, SS_OP_SCOPE_END, OperandConstantInt((int64_t) Scope), OperandNone(), OperandNone());
 
     ReleaseSymbols(Scope);
@@ -1104,8 +1130,8 @@ int LowerDeclaration(SSContext *Context) {
     SSOperand Type = OperandNone();
 
     int IsNamed = Check(Context, TOKEN_IDENTIFIER) || Check(Context, TOKEN_IDENTIFIER_SPECIAL);
-    TokenType Next = PeekAhead(Context, 1) -> Type;
 
+    TokenType Next = PeekAhead(Context, 1) -> Type;
     if (IsNamed && Next == TOKEN_COLON) {
         Name = Advance(Context);
 
@@ -1128,6 +1154,7 @@ int LowerDeclaration(SSContext *Context) {
         Name = Advance(Context);
     }
 
+    SSOwnershipKind Kind = KindFromType(Type);
     SSOperand Variable = OperandVariable(Name -> Start, Name -> Length);
 
     Emit(Context -> Program, SS_OP_DECLARE, Variable, Type, Flags ? OperandConstantInt(Flags) : OperandNone());
@@ -1135,16 +1162,112 @@ int LowerDeclaration(SSContext *Context) {
     if (Match(Context, TOKEN_EQUAL)) {
         SkipNewlines(Context);
 
+        size_t Start = Context -> Program -> Count;
+
         int Value = LowerExpression(Context);
         if (Value < 0)
             return 0;
 
+        ApplyOwnership(Context, Start, Value);
+
+        if (Kind == SS_KIND_UNKNOWN)
+            Kind = ExpressionKind(Context, Start, Value);
+
         Emit(Context -> Program, SS_OP_STORE, Variable, OperandRegister(Value), OperandNone());
     }
 
-    DeclareSymbol(Context, Name -> Start, Name -> Length);
+    DeclareSymbol(Context, Name -> Start, Name -> Length, Kind, Flags != 0);
 
     return 1;
+}
+
+static int IsSlice(SSSlice Slice, const char *Text) {
+    size_t Length = strlen(Text);
+
+    return Slice.Length == Length && memcmp(Slice.Start, Text, Length) == 0;
+}
+
+SSOwnershipKind KindFromType(SSOperand Type) {
+    if (Type.Type != SS_OPERAND_TYPE)
+        return SS_KIND_UNKNOWN;
+
+    SSSlice Name = Type.DataType;
+    if (IsSlice(Name, "int") || IsSlice(Name, "float") || IsSlice(Name, "bool") || IsSlice(Name, "char") || IsSlice(Name, "void"))
+        return SS_KIND_COPY;
+
+    SSSymbol *Entry = FindSymbolEntry(Name.Start, Name.Length);
+    if (Entry && Entry -> IsEnumType)
+        return SS_KIND_COPY;
+
+    return SS_KIND_OWNED;
+}
+
+SSOwnershipKind ExpressionKind(SSContext *Context, size_t Start, int Register) {
+    SSProgram *Program = Context -> Program;
+
+    for (size_t i = Program -> Count; i > Start; i--) {
+        SSInstruction *Instruction = &Program -> Instructions[i - 1];
+        if (Instruction -> Destination.Type != SS_OPERAND_REGISTER || Instruction -> Destination.Register != Register)
+            continue;
+
+        switch (Instruction -> Op) {
+            case SS_OP_CONST: return Instruction -> Source1.Constant.Kind == CONST_STRING ? SS_KIND_OWNED : SS_KIND_COPY;
+
+            case SS_OP_MOVE:
+            case SS_OP_COPY:
+            case SS_OP_STORE_MEM:
+                return SS_KIND_OWNED;
+
+            case SS_OP_ADDR_OF:
+                return SS_KIND_BORROW;
+
+            case SS_OP_LOAD: {
+                if (Instruction -> Source1.Type == SS_OPERAND_VARIABLE) {
+                    SSSymbol *Entry = FindSymbolEntry(Instruction -> Source1.Variable.Start, Instruction -> Source1.Variable.Length);
+                    if (Entry)
+                        return Entry -> Kind;
+                }
+
+                return SS_KIND_UNKNOWN;
+            }
+
+            case SS_OP_ADD:
+            case SS_OP_SUB:
+            case SS_OP_MUL:
+            case SS_OP_DIV:
+            case SS_OP_MOD:
+            case SS_OP_EQ:
+            case SS_OP_NE:
+            case SS_OP_GT:
+            case SS_OP_GE:
+            case SS_OP_LT:
+            case SS_OP_LE:
+            case SS_OP_AND:
+            case SS_OP_OR:
+            case SS_OP_NOT:
+                return SS_KIND_COPY;
+
+            default: return SS_KIND_UNKNOWN;
+        }
+    }
+
+    return SS_KIND_UNKNOWN;
+}
+
+void ApplyOwnership(SSContext *Context, size_t Start, int Value) {
+    SSProgram *Program = Context -> Program;
+    if (Program -> Count != Start + 1)
+        return;
+
+    SSInstruction *Load = &Program -> Instructions[Start];
+    if (Load -> Op != SS_OP_LOAD || Load -> Source1.Type != SS_OPERAND_VARIABLE || Load -> Destination.Register != Value)
+        return;
+
+    SSSymbol *Source = FindSymbolEntry(Load -> Source1.Variable.Start, Load -> Source1.Variable.Length);
+    if (!Source || Source -> Kind != SS_KIND_OWNED)
+        return;
+
+    Load -> Op = Source -> Pinned ? SS_OP_COPY : SS_OP_MOVE;
 }
 
 static int LowerLValue(SSContext *Context, SSLValue *Target) {
@@ -1240,12 +1363,17 @@ int LowerAssignment(SSContext *Context) {
         Emit(Context -> Program, SS_OP_DECLARE, Target.Base, OperandNone(), OperandNone());
     }
 
+    size_t Start = Context -> Program -> Count;
+
     int Value = LowerExpression(Context);
     if (Value < 0)
         return 0;
 
+    if (Type == TOKEN_EQUAL)
+        ApplyOwnership(Context, Start, Value);
+
     if (Inferred)
-        DeclareSymbol(Context, Target.Base.Variable.Start, Target.Base.Variable.Length);
+        DeclareSymbol(Context, Target.Base.Variable.Start, Target.Base.Variable.Length, ExpressionKind(Context, Start, Value), 0);
 
     int Stored = Value;
 
@@ -1263,10 +1391,19 @@ int LowerAssignment(SSContext *Context) {
         Stored = Result;
     }
 
-    if (Target.IsMemory)
+    if (Target.IsMemory) {
         Emit(Context -> Program, SS_OP_STORE_MEM, Target.Base, OperandRegister(Stored), Target.Selector);
-    else
-        Emit(Context -> Program, SS_OP_STORE, Target.Base, OperandRegister(Stored), OperandNone());
+
+        return 1;
+    }
+
+    if (Type == TOKEN_EQUAL && !Inferred) {
+        SSSymbol *Entry = FindSymbolEntry(Target.Base.Variable.Start, Target.Base.Variable.Length);
+        if (Entry && Entry -> Kind == SS_KIND_OWNED && !Entry -> Pinned)
+            Emit(Context -> Program, SS_OP_FREE, OperandNone(), Target.Base, OperandConstantInt(SS_FREE_OVERWRITE));
+    }
+
+    Emit(Context -> Program, SS_OP_STORE, Target.Base, OperandRegister(Stored), OperandNone());
 
     return 1;
 }
@@ -1317,9 +1454,13 @@ int LowerReturn(SSContext *Context) {
         return 1;
     }
 
+    size_t Start = Context -> Program -> Count;
+
     int Value = LowerExpression(Context);
     if (Value < 0)
         return 0;
+
+    ApplyOwnership(Context, Start, Value);
 
     Emit(Context -> Program, SS_OP_RET, OperandRegister(Value), OperandNone(), OperandNone());
 
@@ -1615,6 +1756,9 @@ static int LowerEnum(SSContext *Context) {
     }
 
     Token *Name = Advance(Context);
+    SSSymbol *EnumType = DeclareSymbol(Context, Name -> Start, Name -> Length, SS_KIND_COPY, 1);
+
+    EnumType -> IsEnumType = 1;
 
     if (!Consume(Context, TOKEN_LBRACE, "expected '{' after enum name"))
         return 0;
@@ -1650,7 +1794,7 @@ static int LowerEnum(SSContext *Context) {
         Emit(Context -> Program, SS_OP_CONST, OperandRegister(Register), OperandConstantInt(Value++), OperandNone());
         Emit(Context -> Program, SS_OP_STORE, Variable, OperandRegister(Register), OperandNone());
 
-        DeclareSymbol(Context, Member -> Start, Member -> Length);
+        DeclareSymbol(Context, Member -> Start, Member -> Length, SS_KIND_COPY, 1);
 
         Match(Context, TOKEN_COMMA);
         SkipTerminators(Context);
@@ -1723,7 +1867,7 @@ int LowerParameters(SSContext *Context) {
 
         Emit(Context -> Program, SS_OP_PARAM, OperandVariable(Name -> Start, Name -> Length), OperandConstantInt((int64_t) Count), Type);
 
-        DeclareSymbol(Context, Name -> Start, Name -> Length);
+        DeclareSymbol(Context, Name -> Start, Name -> Length, KindFromType(Type) == SS_KIND_COPY ? SS_KIND_COPY : SS_KIND_BORROW, 0);
 
         Count++;
 

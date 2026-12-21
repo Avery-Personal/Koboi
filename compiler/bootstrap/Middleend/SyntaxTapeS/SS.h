@@ -84,6 +84,13 @@
         CONST_STRING
     } SSConstantKind;
 
+    typedef enum {
+        SS_KIND_UNKNOWN,
+        SS_KIND_COPY,
+        SS_KIND_OWNED,
+        SS_KIND_BORROW
+    } SSOwnershipKind;
+
     typedef struct {
         const char *Start;
         uint32_t Length;
@@ -184,6 +191,11 @@
     uint32_t NewLabel(SSProgram *Program);
 
     void EmitLabel(SSContext *Context, uint32_t Label);
+
+    SSOwnershipKind KindFromType(SSOperand Type);
+    SSOwnershipKind ExpressionKind(SSContext *Context, size_t Start, int Register);
+    
+    void ApplyOwnership(SSContext *Context, size_t Start, int Value);
 
     int LowerExpression(SSContext *Context);
     int LowerPrecedence(SSContext *Context, int Precedence);
