@@ -21,6 +21,8 @@ typedef struct {
 static int LowerMatch(SSContext *Context);
 static int LowerSimpleStatement(SSContext *Context);
 
+static void ReportError(SSContext *Context, const char *Message);
+
 #define SS_DECL_STATIC 1
 #define SS_DECL_CONST 2
 
@@ -63,7 +65,7 @@ static SSSymbol *DeclareSymbol(SSContext *Context, const char *Name, uint32_t Le
 
         SSSymbol *Grown = realloc(Symbols, sizeof(SSSymbol) * NewCapacity);
         if (!Grown) {
-            fprintf(stderr, "[SS] out of memory\n");
+            ReportError(Context, "out of memory");
 
             exit(1);
         }
@@ -194,7 +196,6 @@ static void Emit(SSProgram *Program, SSOp Op, SSOperand Destination, SSOperand S
         size_t NewCapacity = Program -> Capacity ? Program -> Capacity * 2 : 64;
 
         SSInstruction *Grown = realloc(Program -> Instructions, sizeof(SSInstruction) * NewCapacity);
-
         if (!Grown) {
             fprintf(stderr, "[SS] out of memory\n");
 
@@ -396,10 +397,16 @@ int Match(SSContext *Context, TokenType Type) {
 static void ReportError(SSContext *Context, const char *Message) {
     Token *Current = Peek(Context);
 
-    if (!Context -> PanicMode)
-        fprintf(stderr, "[SS] error at %u:%u: %s\n", Current -> Line, Current -> Column, Message);
+    if (Context -> PanicMode)
+        return;
 
     Context -> PanicMode = 1;
+
+    DiagnosticEngine *Engine = Context -> Tokens -> Diagnostics;
+    if (Engine)
+        DiagnosticError(Engine, DIAG_STAGE_SS, DIAGNOSTIC_SS_SYNTAX, DiagnosticSpanMake(Current -> Line, Current -> Column, Current -> Length ? Current -> Length : 1), "%s", Message);
+    else
+        fprintf(stderr, "[SS] error at %u:%u: %s\n", Current -> Line, Current -> Column, Message);
 
     ErrorCount++;
 }
@@ -823,9 +830,8 @@ int LowerArguments(SSContext *Context) {
         if (Count >= Capacity) {
             Capacity = Capacity ? Capacity * 2 : 8;
             Registers = realloc(Registers, sizeof(int) * Capacity);
-
             if (!Registers) {
-                fprintf(stderr, "[SS] out of memory\n");
+                ReportError(Context, "out of memory");
 
                 exit(1);
             }
@@ -1943,10 +1949,8 @@ static void AppendProgram(SSProgram *Destination, SSProgram *Source) {
         return;
 
     size_t Needed = Destination -> Count + Source -> Count;
-
     if (Needed > Destination -> Capacity) {
         SSInstruction *Grown = realloc(Destination -> Instructions, sizeof(SSInstruction) * Needed);
-
         if (!Grown) {
             fprintf(stderr, "[SS] out of memory\n");
 

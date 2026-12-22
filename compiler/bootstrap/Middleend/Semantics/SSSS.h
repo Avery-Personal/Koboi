@@ -40,7 +40,9 @@
 
         uint32_t CurrentScopeDepth;
         uint32_t ErrorCount;
-        uint32_t WarningCount;  
+        uint32_t WarningCount;
+
+        DiagnosticEngine *Diagnostics;
 
         int EnforceNamingConventions;
         int StrictLinearChecking;

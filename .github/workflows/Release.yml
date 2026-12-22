@@ -34,11 +34,11 @@ jobs:
         shell: bash
         run: |
           if [ "${{ matrix.os }}" == "windows-latest" ]; then
-            gcc compiler/CLI/Koboi.c compiler/Frontend/Lexer/Lexer.c compiler/bootstrap/Middleend/SyntaxTapeS/SS.c compiler/bootstrap/Middleend/Semantics/SSSS.c -o Koboi-Windows.exe
+            gcc compiler/CLI/Koboi.c compiler/Frontend/Lexer/Lexer.c compiler/bootstrap/Middleend/SyntaxTapeS/SS.c compiler/bootstrap/Middleend/Semantics/SSSS.c compiler/bootstrap/Diagnostics/Diagnostics.c -o Koboi-Windows.exe
           elif [ "${{ matrix.os }}" == "macos-latest" ]; then
-            gcc compiler/CLI/Koboi.c compiler/Frontend/Lexer/Lexer.c compiler/bootstrap/Middleend/SyntaxTapeS/SS.c compiler/bootstrap/Middleend/Semantics/SSSS.c -o Koboi-MacOS
+            gcc compiler/CLI/Koboi.c compiler/Frontend/Lexer/Lexer.c compiler/bootstrap/Middleend/SyntaxTapeS/SS.c compiler/bootstrap/Middleend/Semantics/SSSS.c compiler/bootstrap/Diagnostics/Diagnostics.c -o Koboi-MacOS
           else
-            gcc compiler/CLI/Koboi.c compiler/Frontend/Lexer/Lexer.c compiler/bootstrap/Middleend/SyntaxTapeS/SS.c compiler/bootstrap/Middleend/Semantics/SSSS.c -o Koboi-Linux
+            gcc compiler/CLI/Koboi.c compiler/Frontend/Lexer/Lexer.c compiler/bootstrap/Middleend/SyntaxTapeS/SS.c compiler/bootstrap/Middleend/Semantics/SSSS.c compiler/bootstrap/Diagnostics/Diagnostics.c -o Koboi-Linux
           fi
 
       - uses: actions/upload-artifact@v4

@@ -74,9 +74,9 @@ static void AddSymbol(SSSSContext *Context, SSSlice Name, uint32_t Traits, uint3
 
         if (Traits & SSSS_TRAIT_CONST) {
             if (!IsUpperSnakeCase(Buffer))
-                ReportWarning(Context, Line, Column, "Constants should be UPPER_SNAKE_CASE.");
+                ReportWarning(Context, Line, Column, "Constants should be UPPER_SNAKE_CASE.", NULL);
         } else if (!IsCamelCase(Buffer) && !IsPascalCase(Buffer)) {
-            ReportWarning(Context, Line, Column, "Variables should be camelCase or PascalCase.");
+            ReportWarning(Context, Line, Column, "Variables should be camelCase or PascalCase.", NULL);
         }
     }
 
@@ -113,6 +113,7 @@ SSSSContext *CreateContext() {
     Context -> CurrentScopeDepth = 0;
     Context -> ErrorCount = 0;
     Context -> WarningCount = 0;
+    Context -> Diagnostics = NULL;
     Context -> EnforceNamingConventions = 1;
     Context -> StrictLinearChecking = 1;
 
@@ -126,16 +127,26 @@ void DestroyContext(SSSSContext *Context) {
     free(Context);
 }
 
-void ReportError(SSSSContext *Context, uint32_t Line, uint32_t Column, const char *Message) {
-    fprintf(stderr, "[SSSS ERROR] Line %u:%u -> %s\n", Line, Column, Message);
-
+void ReportError(SSSSContext *Context, uint32_t Line, uint32_t Column, const char *Message, const char *Hint) {
     Context -> ErrorCount++;
+    if (Context -> Diagnostics) {
+        Diagnostic *Entry = DiagnosticError(Context -> Diagnostics, DIAG_STAGE_SSSS, DIAGNOSTIC_SSSS_ANALYSIS, DiagnosticSpanMake(Line, Column, 1), "%s", Message);
+        
+        if (Hint)
+            DiagnosticHint(Entry, "%s", Hint);
+    } else
+        fprintf(stderr, "[SSSS ERROR] Line %u:%u -> %s\n", Line, Column, Message);
 }
 
-void ReportWarning(SSSSContext *Context, uint32_t Line, uint32_t Column, const char *Message) {
-    fprintf(stderr, "[SSSS WARN]  Line %u:%u -> %s\n", Line, Column, Message);
-
+void ReportWarning(SSSSContext *Context, uint32_t Line, uint32_t Column, const char *Message, const char *Hint) {
     Context -> WarningCount++;
+    if (Context -> Diagnostics) {
+        Diagnostic *Entry = DiagnosticWarning(Context -> Diagnostics, DIAG_STAGE_SSSS, DIAGNOSTIC_SSSS_NAMING, DiagnosticSpanMake(Line, Column, 1), "%s", Message);
+    
+        if (Hint)
+            DiagnosticHint(Entry, "%s", Hint);
+    } else
+        fprintf(stderr, "[SSSS WARN]  Line %u:%u -> %s\n", Line, Column, Message);
 }
 
 static void CheckOperandRead(SSSSContext *Context, SSOperand Op, uint32_t Line, uint32_t Column) {
@@ -144,7 +155,7 @@ static void CheckOperandRead(SSSSContext *Context, SSOperand Op, uint32_t Line, 
 
     SSSSSymbol *Symbol = FindSymbol(Context, Op.Variable);
     if (!Symbol) {
-        ReportError(Context, Line, Column, "Undeclared variable referenced.");
+        ReportError(Context, Line, Column, "Undeclared variable referenced.", NULL);
 
         return;
     }
@@ -153,17 +164,17 @@ static void CheckOperandRead(SSSSContext *Context, SSOperand Op, uint32_t Line, 
 
     switch (Symbol -> State) {
         case SSSS_LIFECYCLE_UNINITIALIZED:
-            ReportError(Context, Line, Column, "Use of uninitialized variable.");
+            ReportError(Context, Line, Column, "Use of uninitialized variable.", NULL);
             
             break;
 
         case SSSS_LIFECYCLE_MOVED:
-            ReportError(Context, Line, Column, "Use of MOVED variable. Ownership was already transferred.");
+            ReportError(Context, Line, Column, "Use of MOVED variable. Ownership was already transferred.", NULL);
             
             break;
 
         case SSSS_LIFECYCLE_FREED:
-            ReportError(Context, Line, Column, "Use of FREED variable. Memory is dead.");
+            ReportError(Context, Line, Column, "Use of FREED variable. Memory is dead.", NULL);
             
             break;
 
@@ -183,7 +194,7 @@ static void ReleaseScopeSymbols(SSSSContext *Context, uint32_t Line, uint32_t Co
 
             snprintf(Buffer, sizeof(Buffer), "Linear variable '%.*s' must be used exactly once. Used %u times.", (int) Symbol -> Name.Length, Symbol -> Name.Start, Symbol -> UseCount);
 
-            ReportError(Context, Line, Column, Buffer);
+            ReportError(Context, Line, Column, Buffer, NULL);
         }
 
         Context -> SymbolCount--;
@@ -255,13 +266,13 @@ int AnalyzeProgram(SSSSContext *Context, SSProgram *Program) {
                     SSSSSymbol *Destination = FindSymbol(Context, Instruction -> Destination.Variable);
 
                     if (!Destination) {
-                        ReportError(Context, Line, Column, "Assignment to undeclared variable.");
+                        ReportError(Context, Line, Column, "Assignment to undeclared variable.", NULL);
 
                         break;
                     }
 
                     if ((Destination -> Traits & SSSS_TRAIT_CONST) && Destination -> State != SSSS_LIFECYCLE_UNINITIALIZED)
-                        ReportError(Context, Line, Column, "Cannot reassign a CONST variable.");
+                        ReportError(Context, Line, Column, "Cannot reassign a CONST variable.", "CONSTANT variables hold a static value from initialization");
 
                     Destination -> State = SSSS_LIFECYCLE_OWNED;
                 }
@@ -301,7 +312,7 @@ int AnalyzeProgram(SSSSContext *Context, SSProgram *Program) {
                     SSSSSymbol *Source = FindSymbol(Context, Instruction -> Source1.Variable);
                     if (Source) {
                         if (Source -> State == SSSS_LIFECYCLE_FREED)
-                            ReportError(Context, Line, Column, "Double free detected.");
+                            ReportError(Context, Line, Column, "Double free detected.", NULL);
 
                         Source -> State = SSSS_LIFECYCLE_FREED;
                     }

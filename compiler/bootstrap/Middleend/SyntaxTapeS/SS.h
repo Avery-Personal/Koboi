@@ -194,7 +194,7 @@
 
     SSOwnershipKind KindFromType(SSOperand Type);
     SSOwnershipKind ExpressionKind(SSContext *Context, size_t Start, int Register);
-    
+
     void ApplyOwnership(SSContext *Context, size_t Start, int Value);
 
     int LowerExpression(SSContext *Context);
