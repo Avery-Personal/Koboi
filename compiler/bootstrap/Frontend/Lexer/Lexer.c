@@ -1,17 +1,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 
 #include "Tokens.h"
 #include "Lexer.h"
-
-#define RED "\x1b[31m"
-#define BLUE "\x1b[34m"
-#define PINK "\x1b[95m"
-#define NONE "\x1b[0m"
-
-#define BOLD "\x1b[1m"
-#define PRINT "\x1b[0m"
 
 int IsDigit(int Character) {
     if (Character >= '0' && Character <= '9')
@@ -337,110 +330,32 @@ char LexerNext(Lexer *_Lexer) {
     return Character;
 }
 
-void PushDiagnostic(Lexer *_Lexer, Diagnostic Diagnostics) {
-    if (_Lexer -> Diagnostics.Count >= _Lexer -> Diagnostics.Capacity) {
-        _Lexer -> Diagnostics.Capacity = _Lexer -> Diagnostics.Capacity ? _Lexer -> Diagnostics.Capacity * 2 : 8;
-        _Lexer -> Diagnostics.Diagnostics = realloc(_Lexer -> Diagnostics.Diagnostics, sizeof(Diagnostic) * _Lexer -> Diagnostics.Capacity);
+static DiagnosticSpan LexerSpan(Lexer *_Lexer, uint32_t Line, uint32_t Column, size_t StartOffset) {
+    size_t Length = _Lexer -> Cursor > StartOffset ? _Lexer -> Cursor - StartOffset : 1;
+
+    return DiagnosticSpanMake(Line, Column, (uint32_t) Length);
+}
+
+static void LexerDiagnose(Lexer *_Lexer, DiagnosticLevel Level, const char *Code, DiagnosticSpan Span, const char *Message, const char *Hint) {
+    if (!_Lexer -> Diagnostics) {
+        fprintf(stderr, "[Lexer] %u:%u: %s\n", Span.Line, Span.Column, Message);
+
+        return;
     }
 
-    _Lexer -> Diagnostics.Diagnostics[_Lexer -> Diagnostics.Count++] = Diagnostics;
+    Diagnostic *Entry = DiagnosticReport(_Lexer -> Diagnostics, Level, DIAG_STAGE_LEXER, Code, Span, "%s", Message);
+
+    if (Hint)
+        DiagnosticHint(Entry, "%s", Hint);
 }
 
-void LexerReport(Lexer *_Lexer, DiagnosticLevel Level, const char *Message, const char *Hint) {
-    Diagnostic _Diagnostic = {0};
+static void LexerFail(Lexer *_Lexer, const char *Code, DiagnosticSpan Span, const char *Message, const char *Hint) {
+    if (_Lexer -> HasError)
+        return;
 
-    _Diagnostic.Level = Level;
-    _Diagnostic.Message = Message;
-    _Diagnostic.Hint = Hint;
-
-    _Diagnostic.LineStart = _Lexer -> Line;
-    _Diagnostic.ColumnStart = _Lexer -> Column;
-
-    _Diagnostic.LineEnd = _Lexer -> Line;
-    _Diagnostic.ColumnEnd = _Lexer -> Column;
-
-    _Diagnostic.OffsetStart = _Lexer -> Cursor;
-    _Diagnostic.OffsetEnd  = _Lexer -> Cursor;
-
-    _Diagnostic.Source = _Lexer -> Source;
-    _Diagnostic.SourceLength = _Lexer -> Length;
-
-    PushDiagnostic(_Lexer, _Diagnostic);
-}
-
-static void LexerErrorAt(Lexer *_Lexer, const char *Message) {
-    if (_Lexer -> HasError) return;
-
-    _Lexer -> Error.Type = LEXER_ERROR_INVALID_CHAR;
-    _Lexer -> Error.Line = _Lexer -> Line;
-    _Lexer -> Error.Column = _Lexer -> Column;
-
-    _Lexer -> Error.ContextStart = _Lexer -> Source + (_Lexer -> Cursor > 10 ? _Lexer -> Cursor - 10 : 0);
-    _Lexer -> Error.ContextLength = 20;
-
-    _Lexer -> Error.Message = Message;
+    LexerDiagnose(_Lexer, DIAG_ERROR, Code, Span, Message, Hint);
 
     _Lexer -> HasError = 1;
-}
-
-const char *GetLineStart(const char *Source, size_t Offset) {
-    const char *Pointer = Source + Offset;
-
-    while (Pointer > Source && Pointer[-1] != '\n')
-        Pointer--;
-
-    return Pointer;
-}
-
-const char *GetLineEnd(const char *Start) {
-    const char *Pointer = Start;
-
-    while (*Pointer && *Pointer != '\n')
-        Pointer++;
-
-    return Pointer;
-}
-
-void PrintDiagnostics(Lexer *_Lexer) {
-    for (size_t i = 0; i < _Lexer -> Diagnostics.Count; i++) {
-        Diagnostic *_Diagnostic = &_Lexer -> Diagnostics.Diagnostics[i];
-
-        const char *LevelString = _Diagnostic -> Level == DIAG_ERROR ? "ERROR" : _Diagnostic -> Level == DIAG_WARNING ? "WARNING" : _Diagnostic -> Level == DIAG_NOTE ? "Note" : "Hint";
-        const char *LevelColor = _Diagnostic -> Level == DIAG_ERROR ? RED : _Diagnostic -> Level == DIAG_WARNING ? PINK : _Diagnostic -> Level == DIAG_NOTE ? BLUE : NONE;
-
-        fprintf(stderr, "%s:%u:%u - %s%s:%s %s%s\n", _Lexer -> CurrentFile, _Diagnostic -> LineStart, _Diagnostic -> ColumnStart, LevelColor, LevelString, NONE, _Diagnostic -> Message, NONE);
-
-        const char *LineStart = GetLineStart(_Diagnostic->Source, _Diagnostic->OffsetStart);
-        const char *LineEnd = GetLineEnd(LineStart);
-
-        size_t LineLength = LineEnd - LineStart;
-
-        fwrite(LineStart, 1, LineLength, stderr);
-        fprintf(stderr, "\n");
-
-        uint32_t Column = _Diagnostic -> OffsetStart - (LineStart - _Diagnostic -> Source);
-        uint32_t EndColumn = _Diagnostic -> OffsetEnd - (LineStart - _Diagnostic -> Source);
-
-        if (EndColumn <= Column)
-            EndColumn = Column + 1;
-
-        for (uint32_t i = 0; i < Column - 1; i++) {
-            if (LineStart[i] == '\t')
-                fprintf(stderr, "\t");
-            else
-                fprintf(stderr, " ");
-        }
-
-        fprintf(stderr, "%s", LevelColor);
-
-        for (uint32_t i = Column; i < EndColumn; i++)
-            fprintf(stderr, "^");
-
-        fprintf(stderr, "%s\n", NONE);
-
-        if (_Diagnostic -> Hint)
-            fprintf(stderr, "  Hint: %s\n\n", _Diagnostic -> Hint);
-    }
 }
 
 Token LexerNextToken(Lexer *_Lexer) {
@@ -451,6 +366,8 @@ Token LexerNextToken(Lexer *_Lexer) {
 
     _Token.Line = _Lexer -> Line;
     _Token.Column = _Lexer -> Column;
+
+    size_t StartOffset = _Lexer -> Cursor;
 
     char Character = LexerNext(_Lexer);
 
@@ -521,15 +438,25 @@ Token LexerNextToken(Lexer *_Lexer) {
     } else if (Character == '"') {
         size_t Start = _Lexer -> Cursor;
 
+        int Terminated = 0;
+        int HitNewline = 0;
+
         while (!LexerIsAtEnd(_Lexer)) {
+            uint32_t CharacterLine = _Lexer -> Line;
+            uint32_t CharacterColumn = _Lexer -> Column;
+
             char NextCharacter = LexerNext(_Lexer);
 
-            if (NextCharacter == '"')
+            if (NextCharacter == '"') {
+                Terminated = 1;
+
                 break;
+            }
 
             if (NextCharacter == '\n') {
-                LexerErrorAt(_Lexer, "newline in string literal");\
-                PrintDiagnostics(_Lexer);
+                HitNewline = 1;
+
+                LexerFail(_Lexer, DIAGNOSTIC_LEXER_NEWLINE_IN_STRING, LexerSpan(_Lexer, _Token.Line, _Token.Column, StartOffset), "newline in string literal", "close the string with '\"' before the end of the line");
 
                 break;
             }
@@ -543,18 +470,16 @@ Token LexerNextToken(Lexer *_Lexer) {
                     case '\\': break;
                     case '"': break;
 
-                    default: LexerReport(_Lexer, DIAG_ERROR, "invalid escape sequence", "valid escapes are: \\n, \\t, \\\\, \\\"");
+                    default: LexerDiagnose(_Lexer, DIAG_ERROR, DIAGNOSTIC_LEXER_INVALID_ESCAPE, DiagnosticSpanMake(CharacterLine, CharacterColumn, 2), "invalid escape sequence", "valid escapes are: \\n, \\t, \\\\, \\\"");
                 }
             }
         }
 
-        if (LexerIsAtEnd(_Lexer)) {
-            LexerReport(_Lexer, DIAG_ERROR, "unterminated string literal", "add a closing '\"' before end of line");
-            PrintDiagnostics(_Lexer);
-        }
+        if (!Terminated && !HitNewline)
+            LexerFail(_Lexer, DIAGNOSTIC_LEXER_UNTERMINATED_STRING, LexerSpan(_Lexer, _Token.Line, _Token.Column, StartOffset), "unterminated string literal", "add a closing '\"' before the end of the file");
 
         _Token.Start = _Lexer -> Source + Start;
-        _Token.Length = _Lexer -> Cursor - Start - 1;
+        _Token.Length = (Terminated || HitNewline) ? _Lexer -> Cursor - Start - 1 : _Lexer -> Cursor - Start;
 
         _Token.Type = TOKEN_STRING_LITERAL;
 
@@ -568,10 +493,8 @@ Token LexerNextToken(Lexer *_Lexer) {
     } else if (Character == '\'') {
         char Value = LexerNext(_Lexer);
 
-        if (LexerNext(_Lexer) != '\'') {
-            LexerErrorAt(_Lexer, "invalid character literal");
-            PrintDiagnostics(_Lexer);
-        }
+        if (LexerNext(_Lexer) != '\'')
+            LexerFail(_Lexer, DIAGNOSTIC_LEXER_INVALID_CHAR_LITERAL, LexerSpan(_Lexer, _Token.Line, _Token.Column, StartOffset), "invalid character literal", "character literals hold exactly one character, like 'a'");
 
         _Token.Type = TOKEN_CHAR_LITERAL;
         _Token.Literal.Int = (uint64_t) Value;
@@ -683,20 +606,28 @@ Token LexerNextToken(Lexer *_Lexer) {
             case ',': _Token.Type = TOKEN_COMMA; break;
             case ';': _Token.Type = TOKEN_SEMICOLON; break;
 
-            default:
+            default: {
                 _Token.Type = TOKEN_ERROR;
 
-                char _Character = Character;
+                DiagnosticSpan Span = DiagnosticSpanMake(_Token.Line, _Token.Column, 1);
 
-                if (_Character == '@') {
-                    LexerReport(_Lexer, DIAG_ERROR, "unexpected '@' outside attribute or macro", "did you mean to use a macro or annotation?"); }
-                else if (_Character == '$') {
-                    LexerReport(_Lexer, DIAG_ERROR, "unexpected '$' token", "this symbol is reserved for future features");
+                if (Character == '@') {
+                    LexerDiagnose(_Lexer, DIAG_ERROR, DIAGNOSTIC_LEXER_INVALID_CHARACTER, Span, "unexpected '@' outside attribute or macro", "did you mean to use a macro or annotation?");
+                } else if (Character == '$') {
+                    LexerDiagnose(_Lexer, DIAG_ERROR, DIAGNOSTIC_LEXER_INVALID_CHARACTER, Span, "unexpected '$' token", "this symbol is reserved for future features");
                 } else {
-                    LexerReport(_Lexer, DIAG_ERROR, "unexpected character", "check for typos or invalid syntax");
+                    char Message[64];
+
+                    if (isprint((unsigned char) Character))
+                        snprintf(Message, sizeof(Message), "unexpected character '%c'", Character);
+                    else
+                        snprintf(Message, sizeof(Message), "unexpected character (byte 0x%02X)", Character);
+
+                    LexerDiagnose(_Lexer, DIAG_ERROR, DIAGNOSTIC_LEXER_INVALID_CHARACTER, Span, Message, "check for typos or invalid syntax");
                 }
 
-                PrintDiagnostics(_Lexer);
+                break;
+            }
         }
     }
 
@@ -722,28 +653,18 @@ Token LexerNextToken(Lexer *_Lexer) {
 
     Token Current = _Token;
 
-    if (LastToken.Type == TOKEN_EQUAL && _Token.Type == TOKEN_EQUAL) {
-        LexerReport(_Lexer, DIAG_ERROR, "unexpected '=' after '='", "did you mean '=='?");
-    }
+    if (LastToken.Type == TOKEN_EQUAL && _Token.Type == TOKEN_EQUAL)
+        LexerDiagnose(_Lexer, DIAG_ERROR, DIAGNOSTIC_LEXER_REPEATED_EQUALS, LexerSpan(_Lexer, _Token.Line, _Token.Column, StartOffset), "unexpected '=' after '='", "did you mean '=='?");
 
-    if (LastToken.Type == TOKEN_FUNCTION && _Token.Type == TOKEN_FUNCTION) {
-        LexerReport(_Lexer, DIAG_ERROR, "duplicate 'fn' keyword", "remove redundant keyword");
-    }
+    if (LastToken.Type == TOKEN_FUNCTION && _Token.Type == TOKEN_FUNCTION)
+        LexerDiagnose(_Lexer, DIAG_ERROR, DIAGNOSTIC_LEXER_DUPLICATE_KEYWORD, LexerSpan(_Lexer, _Token.Line, _Token.Column, StartOffset), "duplicate 'fn' keyword", "remove the redundant keyword");
 
-    if (IsAlphanumeric(LexerPeek(_Lexer))) {
-        LexerReport(_Lexer, DIAG_ERROR, "invalid numeric literal", "identifiers cannot start with a number");
-    }
+    if ((_Token.Type == TOKEN_INT_LITERAL || _Token.Type == TOKEN_FLOAT_LITERAL) && (IsAlphanumeric(LexerPeek(_Lexer)) || LexerPeek(_Lexer) == '_'))
+        LexerDiagnose(_Lexer, DIAG_ERROR, DIAGNOSTIC_LEXER_INVALID_NUMBER, LexerSpan(_Lexer, _Token.Line, _Token.Column, StartOffset), "invalid numeric literal", "identifiers cannot start with a number");
 
     Current.TokenIndex = _Lexer -> Cursor;
 
     ApplyTokenContext(_Lexer, &Current);
-
-    if (_Lexer -> Diagnostics.Count > 0) {
-        Diagnostic *_Diagnostic = &_Lexer -> Diagnostics.Diagnostics[_Lexer -> Diagnostics.Count - 1];
-
-        _Diagnostic -> NearToken = &Current;
-        _Diagnostic -> PreviousToken = &LastToken;
-    }
 
     LastToken = Current;
     
@@ -755,6 +676,7 @@ TokenStream Tokenize(Lexer *_Lexer) {
 
     _TokenStream.Capacity = 64;
     _TokenStream.Data = malloc(sizeof(Token) * _TokenStream.Capacity);
+    _TokenStream.Diagnostics = _Lexer -> Diagnostics;
 
     while (1) {
         Token _Token = LexerNextToken(_Lexer);
@@ -766,15 +688,17 @@ TokenStream Tokenize(Lexer *_Lexer) {
             _TokenStream.Data = realloc(_TokenStream.Data, sizeof(Token) * _TokenStream.Capacity);
         }
 
-        printf("[Lexer] Line %i:%i | %s | Symbol: %.*s\n", _Lexer -> Line, _Lexer -> Column, TokenTypeToString(_Token.Type), _Token.Length, _Token.Start ? _Token.Start : "");
+        #ifdef LEXER_DEBUG
+            printf("[Lexer] Line %i:%i | %s | Symbol: %.*s\n", _Lexer -> Line, _Lexer -> Column, TokenTypeToString(_Token.Type), _Token.Length, _Token.Start ? _Token.Start : "");
+        #endif
 
         _TokenStream.Data[_TokenStream.Count++] = _Token;
 
         if (_Token.Type == TOKEN_EOF) {
-             if (!(_Lexer -> BraceDepth > 0))
-                break;
+            if (_Lexer -> BraceDepth > 0 && !_Lexer -> HasError)
+                LexerDiagnose(_Lexer, DIAG_ERROR, DIAGNOSTIC_LEXER_UNCLOSED_BRACE, DiagnosticSpanMake(_Token.Line, _Token.Column, 1), "unclosed '{'", "expected '}' before the end of the file");
 
-            LexerReport(_Lexer, DIAG_ERROR, "unclosed '{'", "expected '}' before end of file");
+            break;
         }
     }
 

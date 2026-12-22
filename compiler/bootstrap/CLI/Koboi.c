@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define LEXER_DEBUG
 #define SS_DEBUG
 #include "KoboiC.h"
 
@@ -34,18 +35,26 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    char *Source = ReadFile(argv[1]);
+    char *FileName = argv[1];
+
+    char *Source = ReadFile(FileName);
     if (!Source) {
-        printf("Failed to read file: %s\n", argv[1]);
+        printf("Failed to read file: %s\n", FileName);
         
         return 1;
     }
+    
+    DiagnosticEngine *Diagnostics = DiagnosticsCreate(FileName, Source, strlen(Source));
 
     Lexer __LEXER__ = LexerCreate(Source);
 
-    __LEXER__.CurrentFile = argv[1];
+    __LEXER__.Diagnostics = Diagnostics;
+    __LEXER__.CurrentFile = FileName;
 
     TokenStream __TOKENS__ = Tokenize(&__LEXER__);
+
+    DiagnosticsFlush(Diagnostics);
+    DiagnosticsPrintSummary(Diagnostics);
 
     SSProgram *__SYNTAX_TAPES__ = LowerSS(&__TOKENS__);
     if (!__SYNTAX_TAPES__) {

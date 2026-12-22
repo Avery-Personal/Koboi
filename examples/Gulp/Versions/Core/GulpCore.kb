@@ -39,17 +39,17 @@ struct Person {
 }
 
 if v > c {
-    pln("V is greater then C")
+    print("V is greater then C")
 
     c += 1
 
     if v > c {
-        pln("V is still greater then C")
+        print("V is still greater then C")
     }
 }
 
 for i=0, i < 5, i += 1 {
-    pln(i)
+    print(i)
 }
 
 while v > c {
@@ -77,8 +77,8 @@ ArrayCall = 2
 
 // Basic matching
 match _Result {
-    OK >> pln("Ok"),
-    ERROR >> pln("ERROR")
+    OK >> print("Ok"),
+    ERROR >> print("ERROR")
 }
 
 // Functions are dynamic, just use the 'fn' keyword, and it automatically knows what to return; static types aren't needed, good for explicit function though

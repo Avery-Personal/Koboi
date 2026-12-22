@@ -4,6 +4,8 @@
     #include <stdlib.h>
     #include <stdint.h>
 
+    #include "../../Diagnostics/Diagnostics.h"
+
     typedef enum {
         TOKEN_IDENTIFIER,
         TOKEN_IDENTIFIER_SPECIAL,
@@ -92,14 +94,6 @@
     } LexerMode;
 
     typedef enum {
-        LEXER_ERROR_NONE,
-        LEXER_ERROR_INVALID_CHAR,
-        LEXER_ERROR_UNTERMINATED_STRING,
-        LEXER_ERROR_INVALID_NUMBER,
-        LEXER_ERROR_INVALID_OPERATOR,
-    } LexerErrorType;
-
-    typedef enum {
         TOKEN_FLAG_NONE = 0,
         TOKEN_FLAG_KEYWORD = 1 << 0,
         TOKEN_FLAG_LITERAL = 1 << 1,
@@ -108,13 +102,6 @@
         TOKEN_FLAG_UNARY = 1 << 4,
         TOKEN_FLAG_BINARY = 1 << 5,
     } TokenFlag;
-
-    typedef enum {
-        DIAG_ERROR,
-        DIAG_WARNING,
-        DIAG_NOTE,
-        DIAG_HINT,
-    } DiagnosticLevel;
 
     typedef struct {
         TokenType Type;
@@ -152,54 +139,13 @@
         Token *Previous;
 
         int PanicMode;
+ 
+        DiagnosticEngine *Diagnostics;
     } TokenStream;
-
-    typedef struct {
-        LexerErrorType Type;
-
-        const char *Message;
-
-        uint32_t Line;
-        uint32_t Column;
-
-        const char *ContextStart;
-        uint32_t ContextLength;
-
-        const char *Hint;
-    } LexerError;
 
     typedef struct {
         int MatchDepth;
     } LexerContext;
-
-    typedef struct {
-        DiagnosticLevel Level;
-
-        const char *Message;
-        const char *Hint;
-
-        uint32_t LineStart;
-        uint32_t ColumnStart;
-
-        uint32_t LineEnd;
-        uint32_t ColumnEnd;
-
-        uint32_t OffsetStart;
-        uint32_t OffsetEnd;
-
-        const char *Source;
-        size_t SourceLength;
-
-        Token *NearToken;
-        Token *PreviousToken;
-        Token *NextToken;
-    } Diagnostic;
-
-    typedef struct {
-        Diagnostic *Diagnostics;
-        size_t Count;
-        size_t Capacity;
-    } DiagnosticList;
 
     typedef struct {
         const char *Source;
@@ -226,9 +172,8 @@
         Token PeekedToken;
         int HasPeeked;
 
-        DiagnosticList Diagnostics;
+        DiagnosticEngine *Diagnostics;
 
-        LexerError Error;
         int HasError;
     } Lexer;
 
