@@ -8,40 +8,152 @@
 #define SS_DECL_STATIC 1
 #define SS_DECL_CONST 2
 
-static int IsPascalCase(const char *String) {
-    if (!String || !isupper(String[0]))
+static SSSSSymbol *FindSymbol(SSSSContext *Context, SSSlice Name);
+
+static int IsPascalCase(SSSlice Name) {
+    if (!Name.Start || Name.Length == 0)
         return 0;
-    
-    for (int i = 1; String[i]; i++) {
-        if (String[i] == '_')
+
+    if (!isupper((unsigned char) Name.Start[0]))
+        return 0;
+
+    for (size_t i = 1; i < Name.Length; i++) {
+        unsigned char Character = (unsigned char) Name.Start[i];
+
+        if (!isalnum(Character))
             return 0;
     }
     
     return 1;
 }
 
-static int IsCamelCase(const char *String) {
-    if (!String || !islower(String[0]))
+static int IsCamelCase(SSSlice Name) {
+    if (!Name.Start || Name.Length == 0)
         return 0;
-    
-    for (int i = 1; String[i]; i++) {
-        if (String[i] == '_')
+
+    if (!islower((unsigned char) Name.Start[0]))
+        return 0;
+
+    for (size_t i = 1; i < Name.Length; i++) {
+        unsigned char Character = (unsigned char) Name.Start[i];
+
+        if (!isalnum(Character))
             return 0;
     }
     
     return 1;
 }
 
-static int IsUpperSnakeCase(const char *String) {
-    if (!String)
+static int IsUpperSnakeCase(SSSlice Name) {
+    if (!Name.Start || Name.Length == 0)
         return 0;
 
-    for (int i = 0; String[i]; i++) {
-        if (!isupper(String[i]) && !isdigit(String[i]) && String[i] != '_')
+    int PreviousUnderscore = 1;
+    int HasLetter = 0;
+
+    for (size_t i = 0; i < Name.Length; i++) {
+        unsigned char Character = (unsigned char) Name.Start[i];
+
+        if (Character == '_') {
+            if (PreviousUnderscore || i == Name.Length - 1)
+                return 0;
+
+            PreviousUnderscore = 1;
+            continue;
+        }
+
+        if (!isupper(Character) && !isdigit(Character))
             return 0;
+
+        if (isalpha(Character))
+            HasLetter = 1;
+
+        PreviousUnderscore = 0;
     }
 
-    return 1;
+    return HasLetter;
+}
+
+static char *BuildCaseSuggestion(SSSlice Name) {
+    if (!Name.Start || Name.Length == 0)
+        return NULL;
+
+    char *Result = malloc(Name.Length + 1);
+    if (!Result)
+        return NULL;
+
+    size_t Start = 0;
+
+    while (Start < Name.Length && Name.Start[Start] == '_')
+        Start++;
+
+    if (Start >= Name.Length || !isalpha((unsigned char) Name.Start[Start])) {
+        free(Result);
+
+        return NULL;
+    }
+
+    int InitialUpper = isupper((unsigned char) Name.Start[Start]);
+    int AtWordStart = 1;
+
+    size_t OutputLength = 0;
+
+    for (size_t i = Start; i < Name.Length; i++) {
+        unsigned char Character = (unsigned char) Name.Start[i];
+        if (Character == '_') {
+            AtWordStart = 1;
+
+            continue;
+        }
+
+        if (!isalnum(Character)) {
+            free(Result);
+
+            return NULL;
+        }
+
+        if (isalpha(Character)) {
+            if (!AtWordStart && i > Start) {
+                unsigned char Previous = (unsigned char) Name.Start[i - 1];
+                unsigned char Next = i + 1 < Name.Length ? (unsigned char) Name.Start[i + 1] : 0;
+
+                if ((islower(Previous) && isupper(Character)) || (isdigit(Previous) && isupper(Character)) || (isupper(Previous) && isupper(Character) && Next && islower(Next))) {
+                    AtWordStart = 1;
+                }
+            }
+
+            if (AtWordStart) {
+                if (OutputLength == 0) {
+                    Result[OutputLength++] = InitialUpper
+                        ? (char) toupper(Character)
+                        : (char) tolower(Character);
+                } else {
+                    Result[OutputLength++] = (char) toupper(Character);
+                }
+            } else {
+                Result[OutputLength++] = (char) tolower(Character);
+            }
+
+            AtWordStart = 0;
+        } else {
+            Result[OutputLength++] = (char) Character;
+        }
+    }
+
+    Result[OutputLength] = '\0';
+
+    SSSlice Candidate = {
+        Result,
+        OutputLength
+    };
+
+    if (!IsPascalCase(Candidate) && !IsCamelCase(Candidate)) {
+        free(Result);
+        
+        return NULL;
+    }
+
+    return Result;
 }
 
 static void CopySlice(SSSlice Name, char *Buffer, size_t Size) {
@@ -58,7 +170,7 @@ static void AddSymbol(SSSSContext *Context, SSSlice Name, uint32_t Traits, uint3
 
         SSSSSymbol *Grown = realloc(Context -> Symbols, NewCapacity * sizeof(SSSSSymbol));
         if (!Grown) {
-            fprintf(stderr, "[SSSS] out of memory\n");
+            ReportError(Context, Line, Column, "out of memory", NULL);
 
             exit(1);
         }
@@ -68,15 +180,44 @@ static void AddSymbol(SSSSContext *Context, SSSlice Name, uint32_t Traits, uint3
     }
 
     if (Context -> EnforceNamingConventions) {
-        char Buffer[128];
-
-        CopySlice(Name, Buffer, sizeof(Buffer));
-
         if (Traits & SSSS_TRAIT_CONST) {
-            if (!IsUpperSnakeCase(Buffer))
+            if (!IsUpperSnakeCase(Name)) {
                 ReportWarning(Context, Line, Column, "Constants should be UPPER_SNAKE_CASE.", NULL);
-        } else if (!IsCamelCase(Buffer) && !IsPascalCase(Buffer)) {
-            ReportWarning(Context, Line, Column, "Variables should be camelCase or PascalCase.", NULL);
+            }
+        } else if (!IsCamelCase(Name) && !IsPascalCase(Name)) {
+            char *Suggestion = BuildCaseSuggestion(Name);
+
+            const char *Hint = "User-defined identifiers must use PascalCase or camelCase. Other naming styles are reserved for Koboi standard-library identifiers.";
+
+            char *GeneratedHint = NULL;
+
+            if (Suggestion) {
+                SSSlice Candidate = {
+                    Suggestion,
+                    strlen(Suggestion)
+                };
+
+                if (FindSymbol(Context, Candidate)) {
+                    Hint = "The suggested name already exists in an accessible scope. Choose another PascalCase or camelCase name.";
+                } else {
+                    const char *Format = "Did you mean \"%s\"? Other naming styles are reserved for Koboi standard-library identifiers";
+
+                    int Required = snprintf(NULL, 0, Format, Suggestion);
+                    if (Required >= 0) {
+                        GeneratedHint = malloc((size_t) Required + 1);
+                        if (GeneratedHint) {
+                            snprintf(GeneratedHint, (size_t) Required + 1, Format, Suggestion);
+
+                            Hint = GeneratedHint;
+                        }
+                    }
+                }
+            }
+
+            ReportWarning(Context, Line, Column, "Variables should be camelCase or PascalCase.", Hint);
+
+            free(GeneratedHint);
+            free(Suggestion);
         }
     }
 

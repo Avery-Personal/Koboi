@@ -53,7 +53,7 @@
 
     int AnalyzeProgram(SSSSContext *Context, SSProgram *Program);
 
-    void ReportError(SSSSContext *Context, uint32_t Line, uint32_t Column, const char *Message);
-    void ReportWarning(SSSSContext *Context, uint32_t Line, uint32_t Column, const char *Message);
+    void ReportError(SSSSContext *Context, uint32_t Line, uint32_t Column, const char *Message, const char *Hint);
+    void ReportWarning(SSSSContext *Context, uint32_t Line, uint32_t Column, const char *Message, const char *Hint);
 
 #endif
