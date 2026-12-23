@@ -363,13 +363,31 @@ static int CodegenWriteValue(CodegenContext *Context, SSOperand Operand) {
 }
 
 static int CodegenWriteLabel(CodegenContext *Context, SSOperand Operand) {
-    if (Operand.Type != SS_OPERAND_LABEL || Operand.Offset < 0) {
-        CodegenSetError(Context, "expected a valid label operand");
+    switch (Operand.Type) {
+        case SS_OPERAND_LABEL:
+        case SS_OPERAND_OFFSET:
+            if (Operand.Offset < 0) {
+                CodegenSetError(Context, "invalid negative label offset");
+                
+                return 0;
+            }
 
-        return 0;
+            return CodegenWrite(Context, "__k_label_%d", Operand.Offset);
+
+        case SS_OPERAND_SYMBOL:
+            if (!Operand.Symbol.Start || Operand.Symbol.Length == 0) {
+                CodegenSetError(Context, "expected a valid symbol label");
+                
+                return 0;
+            }
+
+            return CodegenWrite(Context, "__k_function_");
+
+        default:
+            CodegenSetError(Context, "expected a valid label operand (got type %d)", Operand.Type);
+            
+            return 0;
     }
-
-    return CodegenWrite(Context, "__k_label_%d", Operand.Offset);
 }
 
 static int CodegenEmitAssign(CodegenContext *Context, SSOperand Destination, SSOperand Source, int PoolManaged) {
