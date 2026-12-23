@@ -527,6 +527,7 @@ Token LexerNextToken(Lexer *_Lexer) {
                 break;
 
             case '*': _Token.Type = TOKEN_STAR; break;
+            case '/': _Token.Type = TOKEN_SLASH; break;
             case '=':
                 if (LexerPeek(_Lexer) == '=') {
                     LexerNext(_Lexer);

@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <stdarg.h>
 #include <string.h>
+#include <errno.h>
 
 //#define LEXER_DEBUG
 //#define SS_DEBUG
@@ -120,18 +121,63 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    //KVMConfiguration __KOBOI_VIRTUAL_MACHINE_CONFIGURATION__ = {0};
+    const char *__OUTPUT_FILE__ = argc >= 3 ? argv[2] : "koboi_generated.c";
 
-    //__KOBOI_VIRTUAL_MACHINE_CONFIGURATION__.DEBUG = 0;
-    //__KOBOI_VIRTUAL_MACHINE_CONFIGURATION__.RegisterCount = 0;
+    FILE *__OUTPUT_STREAM__ = fopen(__OUTPUT_FILE__, "w");
+    if (!__OUTPUT_STREAM__) {
+        DiagnosticError(__DIAGNOSTICS__, DIAG_STAGE_CODEGEN, DIAGNOSTIC_CODEGEN_OUTPUT, DIAGNOSTIC_NO_SPAN, "failed to open output file '%s': %s", __OUTPUT_FILE__, strerror(errno));
 
-    //KoboiVM *__KOBOI_VIRTUAL_MACHINE__ = KVMCreate(__KOBOI_VIRTUAL_MACHINE_CONFIGURATION__);
-    //KVMBytecode *__KOBOI_VIRTUAL_MACHINE_BYTECODE__;
+        DiagnosticsFlush(__DIAGNOSTICS__);
+        DiagnosticsPrintSummary(__DIAGNOSTICS__);
+        DiagnosticsDestroy(__DIAGNOSTICS__);
 
-    //KVMInitialize(__KOBOI_VIRTUAL_MACHINE__);
-    //KVMRun(__KOBOI_VIRTUAL_MACHINE__, __KOBOI_VIRTUAL_MACHINE_BYTECODE__);
+        DestroyContext(__SYNTAX_TAPES_SEMANTICS_SYSTEM__);
+        SSDestroy(__SYNTAX_TAPES__);
 
+        free(__SYNTAX_TAPES__);
+        free(__TOKENS__.Data);
+        free(Source);
+
+        return 1;
+    }
+
+    CodegenConfiguration __CODEGEN_CONFIGURATION__ = {
+        .Debug = 0,
+        .EmitLineDirectives = 1,
+        .EmitComments = 1,
+        .EmitRuntime = 1
+    };
+
+    CodegenContext *__CODEGEN__ = CodegenCreate(__CODEGEN_CONFIGURATION__, __OUTPUT_STREAM__);
+
+    if (!__CODEGEN__) {
+        DiagnosticError(__DIAGNOSTICS__, DIAG_STAGE_CODEGEN, DIAGNOSTIC_CODEGEN_FAILURE, DIAGNOSTIC_NO_SPAN, "failed to initialize C code generator");
+    } else {
+        CodegenSetDiagnostics(__CODEGEN__, __DIAGNOSTICS__);
+        CodegenGenerate(__CODEGEN__, __SYNTAX_TAPES__);
+        CodegenDestroy(__CODEGEN__);
+    }
+
+    fclose(__OUTPUT_STREAM__);
+
+    DiagnosticsFlush(__DIAGNOSTICS__);
+
+    int __CODEGEN_FAILED__ = DiagnosticsHasErrors(__DIAGNOSTICS__);
+    if (__CODEGEN_FAILED__)
+        DiagnosticsPrintSummary(__DIAGNOSTICS__);
+
+    DiagnosticsDestroy(__DIAGNOSTICS__);
+    DestroyContext(__SYNTAX_TAPES_SEMANTICS_SYSTEM__);
+    SSDestroy(__SYNTAX_TAPES__);
+
+    free(__SYNTAX_TAPES__);
+    free(__TOKENS__.Data);
     free(Source);
+
+    if (__CODEGEN_FAILED__)
+        return 1;
+
+    printf("Generated C source: %s\n", __OUTPUT_FILE__);
 
     return 0;
 }

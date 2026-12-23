@@ -1,0 +1,38 @@
+#ifndef CODEGEN_H
+#define CODEGEN_H
+
+    #include "../../Middleend/SyntaxTapeS/SS.h"
+    #include "../../Diagnostics/Diagnostics.h"
+
+    typedef struct {
+        int Debug;
+        int EmitLineDirectives;
+        int EmitComments;
+        int EmitRuntime;
+    } CodegenConfiguration;
+
+    typedef struct {
+        CodegenConfiguration Configuration;
+
+        FILE *Output;
+
+        uint32_t ErrorCount;
+        uint32_t WarningCount;
+
+        DiagnosticEngine *Diagnostics;
+        DiagnosticSpan CurrentSpan;
+
+        int Failed;
+
+        char LastError[256];
+    } CodegenContext;
+
+    CodegenContext *CodegenCreate(CodegenConfiguration Configuration, FILE *Output);
+    void CodegenDestroy(CodegenContext *Context);
+
+    int CodegenGenerate(CodegenContext *Context, SSProgram *Program);
+
+    void CodegenSetDiagnostics(CodegenContext *Context, DiagnosticEngine *Diagnostics);
+    const char *CodegenGetLastError(const CodegenContext *Context);
+
+#endif
