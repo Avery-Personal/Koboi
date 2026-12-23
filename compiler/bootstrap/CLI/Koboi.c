@@ -1,37 +1,17 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdarg.h>
+#include <stdbool.h>
 #include <string.h>
+#include <limits.h>
 #include <errno.h>
+
+#include "CompilerDetection.h"
+#include "CLI.h"
 
 //#define LEXER_DEBUG
 //#define SS_DEBUG
 #include "KoboiC.h"
-
-// This is probably not an effecient way to do this
-int FlushCheck(DiagnosticEngine *Diagnostics, int DataCount, ...) {
-    DiagnosticsFlush(Diagnostics);
-
-    va_list Arguments;
-    va_start(Arguments, DataCount);
-
-    if (DiagnosticsHasErrors(Diagnostics)) {
-        DiagnosticsPrintSummary(Diagnostics);
-        DiagnosticsDestroy(Diagnostics);
-
-        for (int i = 0; i < DataCount; i++) {
-            free(va_arg(Arguments, void *));
-        }
-
-        va_end(Arguments);
-
-        return 1;
-    }
-
-    va_end(Arguments);
-
-    return 0;
-}
 
 char *ReadFile(const char *Path) {
     FILE *File = fopen(Path, "rb");
@@ -55,14 +35,68 @@ char *ReadFile(const char *Path) {
     return Buffer;
 }
 
+
+char *CreateCOutputName(const char *ExecutableName) {
+    size_t Length = strlen(ExecutableName);
+
+    char *Output = malloc(Length + 3);
+    if (!Output)
+        return NULL;
+
+    memcpy(Output, ExecutableName, Length + 1);
+
+    char *Extension = strrchr(Output, '.');
+    char *Slash = strrchr(Output, '/');
+
+    #ifdef _WIN32
+        char *Backslash = strrchr(Output, '\\');
+
+        if (!Slash || (Backslash && Backslash > Slash))
+            Slash = Backslash;
+    #endif
+
+    if (Extension && (!Slash || Extension > Slash))
+        *Extension = '\0';
+
+    strcat(Output, ".c");
+
+    return Output;
+}
+
+
 int main(int argc, char **argv) {
-    if (argc <= 1) {
-        printf("Usage: %s <FILE>", argv[0]);
+    CLIOptions __CLI__;
+    CLIResult __CLI_RESULT__ = CLIParseArguments(argc, argv, &__CLI__);
+    if (__CLI_RESULT__ == CLI_RESULT_HELP) {
+        CLIPrintHelp(argv[0]);
+
+        return 0;
+    }
+
+    if (__CLI_RESULT__ != CLI_RESULT_SUCCESS)
+        return 1;
+
+    char *FileName = (char *) __CLI__.InputFile;
+
+    char *__EXECUTABLE_FILE__ = NULL;
+    char *__C_OUTPUT_FILE__ = NULL;
+
+    if (__CLI__.EmitC) {
+        __C_OUTPUT_FILE__ = __CLI__.OutputFile ? strdup(__CLI__.OutputFile) : strdup("koboi_generated.c");
+    } else {
+        __EXECUTABLE_FILE__ = __CLI__.OutputFile ? strdup(__CLI__.OutputFile) : CreateExecutableName(FileName);
+        if (__EXECUTABLE_FILE__)
+            __C_OUTPUT_FILE__ = CreateCOutputName(__EXECUTABLE_FILE__);
+    }
+
+    if (!__C_OUTPUT_FILE__ || (!__CLI__.EmitC && !__EXECUTABLE_FILE__)) {
+        fprintf(stderr, "Koboi: failed to allocate output paths\n");
+
+        free(__C_OUTPUT_FILE__);
+        free(__EXECUTABLE_FILE__);
 
         return 1;
     }
-
-    char *FileName = argv[1];
 
     char *Source = ReadFile(FileName);
     if (!Source) {
@@ -121,7 +155,7 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    const char *__OUTPUT_FILE__ = argc >= 3 ? argv[2] : "koboi_generated.c";
+    const char *__OUTPUT_FILE__ = __C_OUTPUT_FILE__;
 
     FILE *__OUTPUT_STREAM__ = fopen(__OUTPUT_FILE__, "w");
     if (!__OUTPUT_STREAM__) {
@@ -149,7 +183,6 @@ int main(int argc, char **argv) {
     };
 
     CodegenContext *__CODEGEN__ = CodegenCreate(__CODEGEN_CONFIGURATION__, __OUTPUT_STREAM__);
-
     if (!__CODEGEN__) {
         DiagnosticError(__DIAGNOSTICS__, DIAG_STAGE_CODEGEN, DIAGNOSTIC_CODEGEN_FAILURE, DIAGNOSTIC_NO_SPAN, "failed to initialize C code generator");
     } else {
@@ -174,10 +207,23 @@ int main(int argc, char **argv) {
     free(__TOKENS__.Data);
     free(Source);
 
-    if (__CODEGEN_FAILED__)
+    if (__CODEGEN_FAILED__) {
+        free(__C_OUTPUT_FILE__);
+        free(__EXECUTABLE_FILE__);
+
         return 1;
+    }
 
-    printf("Generated C source: %s\n", __OUTPUT_FILE__);
+    printf("Generated C source: %s\n", __C_OUTPUT_FILE__);
 
-    return 0;
+    int __RESULT__ = 0;
+
+    if (!__CLI__.EmitC) {
+        __RESULT__ = CompileCSource(__C_OUTPUT_FILE__, __EXECUTABLE_FILE__, __CLI__.CompilerName, __CLI__.Debug);
+    }
+
+    free(__C_OUTPUT_FILE__);
+    free(__EXECUTABLE_FILE__);
+
+    return __RESULT__;
 }
