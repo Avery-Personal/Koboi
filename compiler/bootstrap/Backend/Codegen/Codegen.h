@@ -30,6 +30,8 @@
     CodegenContext *CodegenCreate(CodegenConfiguration Configuration, FILE *Output);
     void CodegenDestroy(CodegenContext *Context);
 
+    const char *CodegenRuntimeHeaderPath();
+
     int CodegenGenerate(CodegenContext *Context, SSProgram *Program);
 
     void CodegenSetDiagnostics(CodegenContext *Context, DiagnosticEngine *Diagnostics);

@@ -30,6 +30,33 @@ void CodegenSetDiagnostics(CodegenContext *Context, DiagnosticEngine *Diagnostic
     Context -> Diagnostics = Diagnostics;
 }
 
+const char *CodegenRuntimeHeaderPath() {
+    static char Path[4096];
+    static int Ready = 0;
+    if (!Ready) {
+        const char Name[] = "CodegenRuntime.h";
+        const char *Source = __FILE__;
+        const char *Slash = strrchr(Source, '/');
+
+        #ifdef _WIN32
+            const char *Backslash = strrchr(Source, '\\');
+            if (!Slash || (Backslash && Backslash > Slash))
+                Slash = Backslash;
+        #endif
+
+        size_t Directory = Slash ? (size_t) (Slash - Source) + 1 : 0;
+        if (Directory + sizeof(Name) > sizeof(Path))
+            return NULL;
+
+        memcpy(Path, Source, Directory);
+        memcpy(Path + Directory, Name, sizeof(Name));
+
+        Ready = 1;
+    }
+
+    return Path;
+}
+
 static void CodegenSetErrorCode(CodegenContext *Context, const char *Code, DiagnosticSpan Span, const char *Format, ...) {
     if (!Context)
         return;

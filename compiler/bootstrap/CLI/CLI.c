@@ -19,6 +19,7 @@ void CLIPrintHelp(const char *ProgramName) {
         "      --compiler NAME  ┃  Select C compiler\n"
         "      --cc NAME        ┃  Alias for --compiler\n"
         "  -g                   ┃  Enable debug information\n"
+        "  -k, --keep-temp      ┃  Keep temporary build\n"
         "  -v, --verbose        ┃  Enable verbose output\n"
         "  -h, --help           ┃  Display this help message\n"
         "      --version        ┃  Display compiler version\n"
@@ -48,6 +49,7 @@ CLIResult CLIParseArguments(int argc, char **argv, CLIOptions *Options) {
         .EmitC = 0,
         .Verbose = 0,
         .Debug = 0,
+        .KeepTemp = 0,
         .CompilerSpecified = 0
     };
 
@@ -109,6 +111,12 @@ CLIResult CLIParseArguments(int argc, char **argv, CLIOptions *Options) {
 
         if (!PositionalOnly && (strcmp(Argument, "-v") == 0 || strcmp(Argument, "--verbose") == 0)) {
             Options -> Verbose = 1;
+
+            continue;
+        }
+
+        if (!PositionalOnly && (strcmp(Argument, "-k") == 0 || strcmp(Argument, "--keep-temp") == 0)) {
+            Options -> KeepTemp = 1;
 
             continue;
         }

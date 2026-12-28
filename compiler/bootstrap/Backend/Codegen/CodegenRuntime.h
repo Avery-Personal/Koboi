@@ -1,5 +1,5 @@
 #ifndef CODEGEN_RUNTIME_H
-#define CODEGEN_RUNTIME
+#define CODEGEN_RUNTIME_H
     
     #include <stdio.h>
     #include <stdlib.h>
@@ -7,6 +7,19 @@
     #include <stdarg.h>
     #include <string.h>
     #include <math.h>
+
+    #if defined(__clang__)
+        #pragma clang diagnostic ignored "-Wunknown-warning-option"
+        #pragma clang diagnostic ignored "-Wunused-label"
+        #pragma clang diagnostic ignored "-Wunused-variable"
+        #pragma clang diagnostic ignored "-Wunused-function"
+        #pragma clang diagnostic ignored "-Wunused-but-set-variable"
+    #elif defined(__GNUC__)
+        #pragma GCC diagnostic ignored "-Wunused-label"
+        #pragma GCC diagnostic ignored "-Wunused-variable"
+        #pragma GCC diagnostic ignored "-Wunused-function"
+        #pragma GCC diagnostic ignored "-Wunused-but-set-variable"
+    #endif
     
     #if defined(__GNUC__) || defined(__clang__)
         #define K_NORETURN __attribute__((noreturn))
@@ -36,7 +49,7 @@
         K_POINTER
     } KType;
     
-    typedef struct KValue KValue;
+    struct KValue;
     
     typedef struct KString {
         size_t ReferenceCount;
@@ -48,7 +61,6 @@
     typedef struct KArray {
         size_t ReferenceCount;
         size_t Count;
-
         size_t Capacity;
 
         struct KValue *Items;
@@ -81,22 +93,21 @@
     static KRuntime KRuntimeState;
     
     static void KRelease(KValue *Slot);
-    
-    static void KPanic(const char *Format, ...) K_PRINTF(1, 2) K_NORETURN {
+    static void KPanic(const char *Format, ...) K_PRINTF(1, 2) K_NORETURN;
+
+    static void KPanic(const char *Format, ...) {
         va_list Arguments;
-    
+
         fflush(stdout);
-    
+
         fprintf(stderr, "koboi: runtime error: ");
-    
+
         va_start(Arguments, Format);
-
         vfprintf(stderr, Format, Arguments);
-
         va_end(Arguments);
-    
-        fputc('\\n', stderr);
-    
+
+        fputc('\n', stderr);
+
         exit(70);
     }
     
@@ -293,7 +304,7 @@
     
         KInt Position = KIndexOf(Index);
         if (Position < 0 || (size_t) Position >= Base.As.Array -> Count)
-            KPanic("index %lld is out of range (length %zu)", (long long) Position, Base.As.Array -> Count);
+            KPanic("index %lld is out of range (length %zu)", (uint32_t) Position, Base.As.Array -> Count);
         return Base.As.Array -> Items[Position];
     }
 
@@ -312,13 +323,12 @@
 
         KInt Position = KIndexOf(Index);
         if (Position < 0)
-            KPanic("index %lld is out of range", (long long) Position);
+            KPanic("index %lld is out of range", (uint32_t) Position);
 
         KArray *Array = Base.As.Array;
     
-        if (Position >= Array -> Count) {
+        if ((size_t) Position >= Array -> Count) {
             size_t Needed = (size_t) Position + 1;
-    
             if (Needed > Array -> Capacity) {
                 size_t NewCapacity = Array -> Capacity ? Array -> Capacity : 4;
                 while (NewCapacity < Needed)
@@ -363,7 +373,7 @@
         memcpy(Data, Left.As.String -> Data, Left.As.String -> Length);
         memcpy(Data + Left.As.String -> Length, Right.As.String -> Data, Right.As.String -> Length);
     
-        Data[Length] = '\\0';
+        Data[Length] = '\0';
     
         String -> ReferenceCount = 1;
         String -> Length = Length;
@@ -376,6 +386,31 @@
     
         KPoolPush(Value);
     
+        return Value;
+    }
+
+    static KValue KMakeStringCopy(const char *Data, size_t Length) {
+        KString *String = malloc(sizeof(KString));
+        char *Copy = malloc(Length + 1);
+
+        if (!String || !Copy)
+            KPanic("out of memory");
+
+        memcpy(Copy, Data, Length);
+
+        Copy[Length] = '\0';
+
+        String -> ReferenceCount = 1;
+        String -> Length = Length;
+        String -> Data = Copy;
+
+        KRuntimeState.LiveObjects++;
+        KRuntimeState.TotalObjects++;
+
+        KValue Value = KMakeStringLiteral(String);
+
+        KPoolPush(Value);
+
         return Value;
     }
     
@@ -585,7 +620,7 @@
                 break;
     
             case K_INT:
-                fprintf(Stream, "%lld", (long long) Value.As.Int);
+                fprintf(Stream, "%lld", (uint32_t) Value.As.Int);
     
                 break;
     
@@ -640,8 +675,8 @@
     
     static KValue KPrintLine(const KValue *Arguments, size_t Count) {
         KPrint(Arguments, Count);
-    
-        fputc('\\n', stdout);
+
+        fputc('\n', stdout);
     
         return KNone();
     }
@@ -660,7 +695,7 @@
         KRuntimeState.PoolCapacity = 0;
     
         #ifdef KOBOI_DEBUG
-            fprintf(stderr, "[KRuntime] %zu objects allocated, %zu still alive\\n", KRuntimeState.TotalObjects, KRuntimeState.LiveObjects);
+            fprintf(stderr, "[KRuntime] %zu objects allocated, %zu still alive\n", KRuntimeState.TotalObjects, KRuntimeState.LiveObjects);
         #endif
     
         fflush(stdout);

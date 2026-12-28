@@ -12,6 +12,8 @@
         int Verbose;
         int Debug;
 
+        int KeepTemp;
+
         int CompilerSpecified;
     } CLIOptions;
 

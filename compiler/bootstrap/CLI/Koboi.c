@@ -7,11 +7,16 @@
 #include <errno.h>
 
 #include "CompilerDetection.h"
+#include "Directory.h"
 #include "CLI.h"
 
 //#define LEXER_DEBUG
 //#define SS_DEBUG
 #include "KoboiC.h"
+
+#ifndef KOBOI_VERSION
+    #define KOBOI_VERSION "0.x"
+#endif
 
 char *ReadFile(const char *Path) {
     FILE *File = fopen(Path, "rb");
@@ -36,39 +41,44 @@ char *ReadFile(const char *Path) {
 }
 
 
-char *CreateCOutputName(const char *ExecutableName) {
-    size_t Length = strlen(ExecutableName);
-
-    char *Output = malloc(Length + 3);
-    if (!Output)
+char *CreateGeneratedFileName(const char *OutputPath) {
+    char *Stem = PathStem(OutputPath);
+    if (!Stem)
         return NULL;
 
-    memcpy(Output, ExecutableName, Length + 1);
+    if (Stem[0] == '\0') {
+        free(Stem);
 
-    char *Extension = strrchr(Output, '.');
-    char *Slash = strrchr(Output, '/');
+        Stem = strdup("koboi_generated");
+        if (!Stem)
+            return NULL;
+    }
 
-    #ifdef _WIN32
-        char *Backslash = strrchr(Output, '\\');
+    size_t Length = strlen(Stem);
 
-        if (!Slash || (Backslash && Backslash > Slash))
-            Slash = Backslash;
-    #endif
+    char *Name = realloc(Stem, Length + 3);
+    if (!Name) {
+        free(Stem);
 
-    if (Extension && (!Slash || Extension > Slash))
-        *Extension = '\0';
+        return NULL;
+    }
 
-    strcat(Output, ".c");
+    memcpy(Name + Length, ".c", 3);
 
-    return Output;
+    return Name;
 }
-
 
 int main(int argc, char **argv) {
     CLIOptions __CLI__;
     CLIResult __CLI_RESULT__ = CLIParseArguments(argc, argv, &__CLI__);
     if (__CLI_RESULT__ == CLI_RESULT_HELP) {
         CLIPrintHelp(argv[0]);
+
+        return 0;
+    }
+
+    if (__CLI_RESULT__ == CLI_RESULT_VERSION) {
+        printf("Koboi %s\n", KOBOI_VERSION);
 
         return 0;
     }
@@ -85,15 +95,10 @@ int main(int argc, char **argv) {
         __C_OUTPUT_FILE__ = __CLI__.OutputFile ? strdup(__CLI__.OutputFile) : strdup("koboi_generated.c");
     } else {
         __EXECUTABLE_FILE__ = __CLI__.OutputFile ? strdup(__CLI__.OutputFile) : CreateExecutableName(FileName);
-        if (__EXECUTABLE_FILE__)
-            __C_OUTPUT_FILE__ = CreateCOutputName(__EXECUTABLE_FILE__);
     }
 
-    if (!__C_OUTPUT_FILE__ || (!__CLI__.EmitC && !__EXECUTABLE_FILE__)) {
+    if (!__C_OUTPUT_FILE__ && !__EXECUTABLE_FILE__) {
         fprintf(stderr, "Koboi: failed to allocate output paths\n");
-
-        free(__C_OUTPUT_FILE__);
-        free(__EXECUTABLE_FILE__);
 
         return 1;
     }
@@ -101,6 +106,9 @@ int main(int argc, char **argv) {
     char *Source = ReadFile(FileName);
     if (!Source) {
         printf("Failed to read file: %s\n", FileName);
+
+        free(__C_OUTPUT_FILE__);
+        free(__EXECUTABLE_FILE__);
         
         return 1;
     }
@@ -155,48 +163,94 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    const char *__OUTPUT_FILE__ = __C_OUTPUT_FILE__;
+    int __FAILED__ = 0;
 
-    FILE *__OUTPUT_STREAM__ = fopen(__OUTPUT_FILE__, "w");
-    if (!__OUTPUT_STREAM__) {
-        DiagnosticError(__DIAGNOSTICS__, DIAG_STAGE_CODEGEN, DIAGNOSTIC_CODEGEN_OUTPUT, DIAGNOSTIC_NO_SPAN, "failed to open output file '%s': %s", __OUTPUT_FILE__, strerror(errno));
+    char *__GENERATED_C_FILE__ = NULL;
+    char *__GENERATED_C_DIRECTORY__ = NULL;
 
-        DiagnosticsFlush(__DIAGNOSTICS__);
-        DiagnosticsPrintSummary(__DIAGNOSTICS__);
-        DiagnosticsDestroy(__DIAGNOSTICS__);
+    FILE *__OUTPUT_STREAM__ = NULL;
 
-        DestroyContext(__SYNTAX_TAPES_SEMANTICS_SYSTEM__);
-        SSDestroy(__SYNTAX_TAPES__);
+    int __WROTE_C__ = 0;
 
-        free(__SYNTAX_TAPES__);
-        free(__TOKENS__.Data);
-        free(Source);
+    Directory __BUILD__ = {0};
 
-        return 1;
-    }
+    __BUILD__.Keep = __CLI__.KeepTemp;
 
-    CodegenConfiguration __CODEGEN_CONFIGURATION__ = {
-        .Debug = 0,
-        .EmitLineDirectives = 1,
-        .EmitComments = 1,
-        .EmitRuntime = 1
-    };
+    if (__CLI__.EmitC) {
+        __GENERATED_C_FILE__ = strdup(__C_OUTPUT_FILE__);
+        __GENERATED_C_DIRECTORY__ = __GENERATED_C_FILE__ ? PathDirectory(__GENERATED_C_FILE__) : NULL;
+    } else if (DirectoryCreate(&__BUILD__)) {
+        char *GeneratedName = CreateGeneratedFileName(__EXECUTABLE_FILE__);
 
-    CodegenContext *__CODEGEN__ = CodegenCreate(__CODEGEN_CONFIGURATION__, __OUTPUT_STREAM__);
-    if (!__CODEGEN__) {
-        DiagnosticError(__DIAGNOSTICS__, DIAG_STAGE_CODEGEN, DIAGNOSTIC_CODEGEN_FAILURE, DIAGNOSTIC_NO_SPAN, "failed to initialize C code generator");
+        __GENERATED_C_FILE__ = GeneratedName ? DirectoryFile(&__BUILD__, GeneratedName) : NULL;
+        __GENERATED_C_DIRECTORY__ = strdup(__BUILD__.Path);
+
+        free(GeneratedName);
+
+        if (__CLI__.Verbose)
+            printf("Created build directory: %s\n", __BUILD__.Path);
     } else {
-        CodegenSetDiagnostics(__CODEGEN__, __DIAGNOSTICS__);
-        CodegenGenerate(__CODEGEN__, __SYNTAX_TAPES__);
-        CodegenDestroy(__CODEGEN__);
+        DiagnosticError(__DIAGNOSTICS__, DIAG_STAGE_CODEGEN, DIAGNOSTIC_CODEGEN_OUTPUT, DIAGNOSTIC_NO_SPAN, "%s", LastError());
+
+        __FAILED__ = 1;
     }
 
-    fclose(__OUTPUT_STREAM__);
+    if (!__FAILED__ && (!__GENERATED_C_FILE__ || !__GENERATED_C_DIRECTORY__)) {
+        DiagnosticError(__DIAGNOSTICS__, DIAG_STAGE_CODEGEN, DIAGNOSTIC_CODEGEN_OUTPUT, DIAGNOSTIC_NO_SPAN, "failed to allocate output paths");
+
+        __FAILED__ = 1;
+    }
+
+    if (!__FAILED__ && !InstallRuntime(argv[0], CodegenRuntimeHeaderPath(), __GENERATED_C_DIRECTORY__)) {
+        DiagnosticError(__DIAGNOSTICS__, DIAG_STAGE_CODEGEN, DIAGNOSTIC_CODEGEN_OUTPUT, DIAGNOSTIC_NO_SPAN, "failed to install the runtime header: %s", LastError());
+
+        __FAILED__ = 1;
+    }
+
+     if (!__FAILED__) {
+        __OUTPUT_STREAM__ = fopen(__GENERATED_C_FILE__, "w");
+
+        if (!__OUTPUT_STREAM__) {
+            DiagnosticError(__DIAGNOSTICS__, DIAG_STAGE_CODEGEN, DIAGNOSTIC_CODEGEN_OUTPUT, DIAGNOSTIC_NO_SPAN, "failed to open output file '%s': %s", __GENERATED_C_FILE__, strerror(errno));
+
+            __FAILED__ = 1;
+        } else {
+            __WROTE_C__ = 1;
+        }
+    }
+
+    if (!__FAILED__) {
+        CodegenConfiguration __CODEGEN_CONFIGURATION__ = {
+            .Debug = 0,
+            .EmitLineDirectives = 1,
+            .EmitComments = 1,
+            .EmitRuntime = 1
+        };
+
+        CodegenContext *__CODEGEN__ = CodegenCreate(__CODEGEN_CONFIGURATION__, __OUTPUT_STREAM__);
+        if (!__CODEGEN__) {
+            DiagnosticError(__DIAGNOSTICS__, DIAG_STAGE_CODEGEN, DIAGNOSTIC_CODEGEN_FAILURE, DIAGNOSTIC_NO_SPAN, "failed to initialize C code generator");
+
+            __FAILED__ = 1;
+        } else {
+            CodegenSetDiagnostics(__CODEGEN__, __DIAGNOSTICS__);
+
+            if (!CodegenGenerate(__CODEGEN__, __SYNTAX_TAPES__))
+                __FAILED__ = 1;
+
+            CodegenDestroy(__CODEGEN__);
+        }
+    }
+
+    if (__OUTPUT_STREAM__)
+        fclose(__OUTPUT_STREAM__);
 
     DiagnosticsFlush(__DIAGNOSTICS__);
 
-    int __CODEGEN_FAILED__ = DiagnosticsHasErrors(__DIAGNOSTICS__);
-    if (__CODEGEN_FAILED__)
+    if (DiagnosticsHasErrors(__DIAGNOSTICS__))
+        __FAILED__ = 1;
+
+    if (__FAILED__)
         DiagnosticsPrintSummary(__DIAGNOSTICS__);
 
     DiagnosticsDestroy(__DIAGNOSTICS__);
@@ -207,21 +261,31 @@ int main(int argc, char **argv) {
     free(__TOKENS__.Data);
     free(Source);
 
-    if (__CODEGEN_FAILED__) {
-        free(__C_OUTPUT_FILE__);
-        free(__EXECUTABLE_FILE__);
+    int __RESULT__ = __FAILED__ ? 1 : 0;
 
-        return 1;
+    if (!__FAILED__) {
+        if (__CLI__.EmitC)
+            printf("Generated C source: %s\n", __GENERATED_C_FILE__);
+        else
+            __RESULT__ = CompileCSource(__GENERATED_C_FILE__, __EXECUTABLE_FILE__, __CLI__.CompilerName, __CLI__.Debug);
     }
 
-    printf("Generated C source: %s\n", __C_OUTPUT_FILE__);
+    if (__BUILD__.Path) {
+        if (__BUILD__.Keep)
+            printf("Kept build directory: %s\n", __BUILD__.Path);
+        else if (__RESULT__ != 0 && __WROTE_C__)
+            fprintf(stderr, "Koboi: the build directory is removed after a failed build; pass --keep-temp to inspect the generated C\n");
 
-    int __RESULT__ = 0;
+        int __KEPT__ = __BUILD__.Keep;
 
-    if (!__CLI__.EmitC) {
-        __RESULT__ = CompileCSource(__C_OUTPUT_FILE__, __EXECUTABLE_FILE__, __CLI__.CompilerName, __CLI__.Debug);
+        if (!DirectoryDestroy(&__BUILD__))
+            fprintf(stderr, "Koboi: warning: %s\n", LastError());
+        else if (__CLI__.Verbose && !__KEPT__)
+            printf("Removed build directory\n");
     }
 
+    free(__GENERATED_C_FILE__);
+    free(__GENERATED_C_DIRECTORY__);
     free(__C_OUTPUT_FILE__);
     free(__EXECUTABLE_FILE__);
 

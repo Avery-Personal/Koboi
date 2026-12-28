@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+//#define SS_DEBUG
 #include "SS.h"
 
 static int TemporaryCounter = 0;
@@ -2030,7 +2031,7 @@ SSProgram *LowerSS(TokenStream *Tokens) {
             Advance(Context);
     }
 
-    Emit(Program, SS_OP_RET, OperandNone(), OperandNone(), OperandNone());
+    //Emit(Program, SS_OP_RET, OperandNone(), OperandNone(), OperandNone());
 
     AppendProgram(Program, &Functions);
 
