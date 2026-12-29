@@ -8,6 +8,7 @@
 #include <inttypes.h>
 
 #include "Codegen.h"
+#include "../../Common/KoboiBuiltins.h"
 
 typedef struct {
     SSSlice *Items;
@@ -22,6 +23,16 @@ typedef struct {
     size_t Count;
     size_t Capacity;
 } CodegenRegisterList;
+
+typedef struct {
+    size_t LabelIndex;
+    size_t Start;
+    size_t End;
+    SSSlice Name;
+
+    size_t ParameterCount;
+    size_t ArgumentCapacity;
+} CodegenFunction;
 
 void CodegenSetDiagnostics(CodegenContext *Context, DiagnosticEngine *Diagnostics) {
     if (!Context)
@@ -213,8 +224,14 @@ static int CodegenCollectOperand(CodegenContext *Context, CodegenVariableList *V
     }
 }
 
-static int CodegenCollectStorage(CodegenContext *Context, SSProgram *Program, CodegenVariableList *Variables, CodegenRegisterList *Registers) {
-    for (size_t i = 0; i < Program -> Count; ++i) {
+static int CodegenCollectStorage(CodegenContext *Context, SSProgram *Program, size_t Start, size_t End, CodegenVariableList *Variables, CodegenRegisterList *Registers) {
+    if (Start > End || End > Program -> Count) {
+        CodegenSetError(Context, "invalid instruction range while collecting storage");
+        
+        return 0;
+    }
+
+    for (size_t i = Start; i < End; ++i) {
         SSInstruction *Instruction = &Program -> Instructions[i];
 
         Context -> CurrentSpan = DiagnosticSpanMake(Instruction -> Line, Instruction -> Column, 1);
@@ -389,6 +406,27 @@ static int CodegenWriteValue(CodegenContext *Context, SSOperand Operand) {
     }
 }
 
+static int CodegenWriteFunctionName(CodegenContext *Context, SSSlice Name) {
+    static const char Hex[] = "0123456789abcdef";
+
+    if (!Name.Start || Name.Length == 0) {
+        CodegenSetError(Context, "cannot emit an empty function name");
+        
+        return 0;
+    }
+
+    if (!CodegenWrite(Context, "__k_function_"))
+        return 0;
+
+    for (uint32_t i = 0; i < Name.Length; ++i) {
+        uint8_t Byte = (unsigned char) Name.Start[i];
+        if (!CodegenWrite(Context, "%c%c", Hex[Byte >> 4], Hex[Byte & 0x0f]))
+            return 0;
+    }
+
+    return 1;
+}
+
 static int CodegenWriteLabel(CodegenContext *Context, SSOperand Operand) {
     switch (Operand.Type) {
         case SS_OPERAND_LABEL:
@@ -408,7 +446,7 @@ static int CodegenWriteLabel(CodegenContext *Context, SSOperand Operand) {
                 return 0;
             }
 
-            return CodegenWrite(Context, "__k_function_");
+            return CodegenWriteFunctionName(Context, Operand.Symbol);
 
         default:
             CodegenSetError(Context, "expected a valid label operand (got type %d)", Operand.Type);
@@ -498,7 +536,202 @@ static int CodegenEmitBinary(CodegenContext *Context, SSInstruction *Instruction
     return 1;
 }
 
-static int CodegenEmitInstruction(CodegenContext *Context, SSInstruction *Instruction, size_t Index) {
+static int CodegenIsFunctionLabel(const SSInstruction *Instruction) {
+    return Instruction && Instruction -> Op == SS_OP_LABEL && Instruction -> Destination.Type == SS_OPERAND_SYMBOL;
+}
+
+static int CodegenReadIndex(CodegenContext *Context, SSOperand Operand, size_t *Value, const char *Description) {
+    if (Operand.Type != SS_OPERAND_CONSTANT || Operand.Constant.Kind != CONST_INT || Operand.Constant.Int < 0 || (uint64_t) Operand.Constant.Int > (uint64_t) SIZE_MAX) {
+        CodegenSetError(Context, "%s must be a non-negative integer constant", Description);
+        return 0;
+    }
+
+    *Value = (size_t) Operand.Constant.Int;
+
+    return 1;
+}
+
+static int CodegenMeasureRange(CodegenContext *Context, SSProgram *Program, size_t Start, size_t End, size_t *ParameterCount, size_t *ArgumentCapacity) {
+    *ParameterCount = 0;
+    *ArgumentCapacity = 0;
+
+    for (size_t i = Start; i < End; ++i) {
+        SSInstruction *Instruction = &Program -> Instructions[i];
+        size_t Index = 0;
+
+        if (Instruction -> Op == SS_OP_PARAM) {
+            if (!CodegenReadIndex(Context, Instruction -> Source1, &Index, "parameter index"))
+                return 0;
+            
+                if (Index == SIZE_MAX) {
+                CodegenSetError(Context, "parameter index is too large");
+                
+                return 0;
+            }
+
+            if (Index + 1 > *ParameterCount)
+                *ParameterCount = Index + 1;
+        } else if (Instruction -> Op == SS_OP_ARG) {
+            if (!CodegenReadIndex(Context, Instruction -> Source1, &Index, "argument index"))
+                return 0;
+            
+            if (Index == SIZE_MAX) {
+                CodegenSetError(Context, "argument index is too large");
+                
+                return 0;
+            }
+
+            if (Index + 1 > *ArgumentCapacity)
+                *ArgumentCapacity = Index + 1;
+        }
+    }
+
+    return 1;
+}
+
+static int CodegenWriteStorageDeclarations(CodegenContext *Context, CodegenVariableList *Variables, CodegenRegisterList *Registers) {
+    for (size_t i = 0; i < Registers -> Count; ++i) {
+        if (!CodegenWrite(Context, "    KValue ") || !CodegenWriteRegisterName(Context, Registers -> Items[i]) || !CodegenWrite(Context, " = KNone();\n"))
+            return 0;
+    }
+
+    for (size_t i = 0; i < Variables -> Count; ++i) {
+        if (!CodegenWrite(Context, "    KValue ") || !CodegenWriteVariableName(Context, Variables -> Items[i]) || !CodegenWrite(Context, " = KNone();\n"))
+            return 0;
+    }
+
+    return 1;
+}
+
+static int CodegenWriteArgumentArray(CodegenContext *Context, size_t ArgumentCapacity) {
+    size_t Capacity = ArgumentCapacity ? ArgumentCapacity : 1;
+    
+    return CodegenWrite(Context, "    KValue __k_call_args[%zu] = {0};\n", Capacity);
+}
+
+static int CodegenReleaseArgumentArray(CodegenContext *Context, size_t ArgumentCapacity) {
+    size_t Capacity = ArgumentCapacity ? ArgumentCapacity : 1;
+    
+    for (size_t i = 0; i < Capacity; ++i) {
+        if (!CodegenWrite(Context, "    KRelease(&__k_call_args[%zu]);\n", i))
+            return 0;
+    }
+    
+    return 1;
+}
+
+static int CodegenEmitArgument(CodegenContext *Context, SSInstruction *Instruction, size_t ArgumentCapacity) {
+    size_t Index = 0;
+    
+    if (!CodegenReadIndex(Context, Instruction -> Source1, &Index, "argument index"))
+        return 0;
+
+    if (Index >= ArgumentCapacity) {
+        CodegenSetError(Context, "argument index %zu exceeds this function's argument buffer", Index);
+        
+        return 0;
+    }
+
+    if (!CodegenWrite(Context, "KAssign(&__k_call_args[%zu], ", Index) || !CodegenWriteValue(Context, Instruction -> Destination))
+        return 0;
+
+    return CodegenWrite(Context, ");\n");
+}
+
+static int CodegenEmitParameter(CodegenContext *Context, SSInstruction *Instruction, int InFunction, size_t ParameterCount) {
+    size_t Index = 0;
+    
+    if (!InFunction) {
+        CodegenSetError(Context, "PARAM instruction appears outside a function");
+        
+        return 0;
+    }
+
+    if (!CodegenReadIndex(Context, Instruction -> Source1, &Index, "parameter index"))
+        return 0;
+
+    if (Index >= ParameterCount) {
+        CodegenSetError(Context, "parameter index %zu is outside the function parameter list", Index);
+        
+        return 0;
+    }
+
+    if (!CodegenWrite(Context, "KAssign(" ) || !CodegenWriteAddress(Context, Instruction -> Destination) || !CodegenWrite(Context, ", __k_args[%zu]);\n", Index))
+        return 0;
+
+    return 1;
+}
+
+static int CodegenEmitCall(CodegenContext *Context, SSInstruction *Instruction, size_t ArgumentCapacity) {
+    size_t ArgumentCount = 0;
+    if (!CodegenReadIndex(Context, Instruction -> Source2, &ArgumentCount, "call argument count"))
+        return 0;
+
+    if (ArgumentCount > ArgumentCapacity) {
+        CodegenSetError(Context, "call requests %zu arguments but only %zu argument slots were emitted", ArgumentCount, ArgumentCapacity);
+        
+        return 0;
+    }
+
+    if (Instruction -> Source1.Type != SS_OPERAND_SYMBOL) {
+        CodegenSetError(Context, "direct CALL requires a function symbol");
+        
+        return 0;
+    }
+
+    if (!CodegenWrite(Context, "{ KValue __k_call_result = ") || !CodegenWriteFunctionName(Context, Instruction -> Source1.Symbol) || !CodegenWrite(Context, "(__k_call_args, %zu);\n    KAssign(", ArgumentCount) || !CodegenWriteAddress(Context, Instruction -> Destination) || !CodegenWrite(Context, ", __k_call_result);\n    KRelease(&__k_call_result);\n"))
+        return 0;
+
+    for (size_t i = 0; i < ArgumentCount; ++i) {
+        if (!CodegenWrite(Context, "    KRelease(&__k_call_args[%zu]);\n", i))
+            return 0;
+    }
+
+    return CodegenWrite(Context, "}\n");
+}
+
+static int CodegenEmitBuiltin(CodegenContext *Context, SSInstruction *Instruction, size_t ArgumentCapacity) {
+    size_t ArgumentCount = 0;
+    if (!CodegenReadIndex(Context, Instruction -> Source2, &ArgumentCount, "built-in argument count"))
+        return 0;
+
+    if (ArgumentCount > ArgumentCapacity) {
+        CodegenSetError(Context, "built-in call requests more arguments than its argument buffer contains");
+        
+        return 0;
+    }
+
+    if (Instruction -> Source1.Type != SS_OPERAND_SYMBOL) {
+        CodegenSetError(Context, "SYS instruction requires a built-in function symbol");
+        
+        return 0;
+    }
+
+    const KoboiBuiltin *Builtin = KoboiFindBuiltin(Instruction -> Source1.Symbol.Start, Instruction -> Source1.Symbol.Length);
+    if (!Builtin) {
+        CodegenSetError(Context, "unknown built-in function '%.*s'", (int) Instruction -> Source1.Symbol.Length, Instruction -> Source1.Symbol.Start);
+        
+        return 0;
+    }
+
+    if (!KoboiBuiltinAcceptsArgumentCount(Builtin, ArgumentCount)) {
+        CodegenSetError(Context, "built-in function '%s' called with an invalid number of arguments", Builtin -> Name);
+        
+        return 0;
+    }
+
+    if (!CodegenWrite(Context, "{ KValue __k_call_result = %s(__k_call_args, %zu);\n    KAssign(", Builtin -> RuntimeFunction, ArgumentCount) || !CodegenWriteAddress(Context, Instruction -> Destination) || !CodegenWrite(Context, ", __k_call_result);\n    KRelease(&__k_call_result);\n"))
+        return 0;
+
+    for (size_t i = 0; i < ArgumentCount; ++i) {
+        if (!CodegenWrite(Context, "    KRelease(&__k_call_args[%zu]);\n", i))
+            return 0;
+    }
+
+    return CodegenWrite(Context, "}\n");
+}
+
+static int CodegenEmitInstruction(CodegenContext *Context, SSInstruction *Instruction, size_t Index, int InFunction, size_t ParameterCount, size_t ArgumentCapacity) {
     if (Context -> Configuration.EmitComments) {
         if (!CodegenWrite(Context, "    /* SS[%zu]: %s */\n", Index, CodegenOpcodeName(Instruction -> Op)))
             return 0;
@@ -623,8 +856,14 @@ static int CodegenEmitInstruction(CodegenContext *Context, SSInstruction *Instru
             return CodegenWrite(Context, ";\n");
 
         case SS_OP_RET:
+            if (InFunction) {
+                if (!CodegenWrite(Context, "{ KValue __k_return_temp = ")) return 0;
+                if (!CodegenWriteValue(Context, Instruction -> Destination)) return 0;
+                return CodegenWrite(Context, "; KRetain(__k_return_temp); KRelease(&__k_return_value); __k_return_value = __k_return_temp; goto __k_function_cleanup; }\n");
+            }
+
             if (!CodegenWrite(Context, "{ KValue __k_return_value = ")) return 0;
-            if (!CodegenWriteValue(Context, Instruction -> Source1)) return 0;
+            if (!CodegenWriteValue(Context, Instruction -> Destination)) return 0;
             if (!CodegenWrite(Context,
                 ";\n      if (__k_return_value.Type == K_INT) __k_exit_code = (int)__k_return_value.As.Int;\n"
                 "      else if (__k_return_value.Type == K_BOOL) __k_exit_code = (int)__k_return_value.As.Bool;\n"
@@ -632,11 +871,12 @@ static int CodegenEmitInstruction(CodegenContext *Context, SSInstruction *Instru
 
             return 1;
 
-        case SS_OP_CALL:
+        case SS_OP_CALL: return CodegenEmitCall(Context, Instruction, ArgumentCapacity);
+        case SS_OP_PARAM: return CodegenEmitParameter(Context, Instruction, InFunction, ParameterCount);
+        case SS_OP_ARG: return CodegenEmitArgument(Context, Instruction, ArgumentCapacity);
+        case SS_OP_SYS: return CodegenEmitBuiltin(Context, Instruction, ArgumentCapacity);
+
         case SS_OP_CALL_INDIRECT:
-        case SS_OP_PARAM:
-        case SS_OP_ARG:
-        case SS_OP_SYS:
             CodegenSetErrorCode(Context, DIAGNOSTIC_CODEGEN_UNSUPPORTED, Context -> CurrentSpan, "SS[%zu] uses %s, which needs function/call ABI support not present in this backend version", Index, CodegenOpcodeName(Instruction -> Op));
 
             return 0;
@@ -672,6 +912,177 @@ const char *CodegenGetLastError(const CodegenContext *Context) {
     return Context ? Context -> LastError : "invalid codegen context";
 }
 
+static int CodegenBuildFunctionList(CodegenContext *Context, SSProgram *Program, CodegenFunction **OutFunctions, size_t *OutFunctionCount, size_t *OutMainEnd) {
+    *OutFunctions = NULL;
+    *OutFunctionCount = 0;
+    *OutMainEnd = Program -> Count;
+
+    if (Program -> Count == 0)
+        return 1;
+
+    if (Program -> Count > SIZE_MAX / sizeof(CodegenFunction)) {
+        CodegenSetError(Context, "too many function instructions");
+        
+        return 0;
+    }
+
+    CodegenFunction *Functions = calloc(Program -> Count, sizeof(*Functions));
+    if (!Functions) {
+        CodegenSetError(Context, "out of memory while collecting functions");
+        
+        return 0;
+    }
+
+    for (size_t i = 0; i < Program -> Count; ++i) {
+        SSInstruction *Instruction = &Program -> Instructions[i];
+        if (!CodegenIsFunctionLabel(Instruction))
+            continue;
+
+        if (*OutFunctionCount == 0)
+            *OutMainEnd = i;
+        else
+            Functions[*OutFunctionCount - 1].End = i;
+
+        if (!Instruction -> Destination.Symbol.Start || Instruction -> Destination.Symbol.Length == 0) {
+            CodegenSetError(Context, "function label has an empty symbol name");
+            
+            free(Functions);
+            
+            return 0;
+        }
+
+        CodegenFunction *Function = &Functions[(*OutFunctionCount)++];
+        
+        Function -> LabelIndex = i;
+        Function -> Start = i + 1;
+        Function -> End = Program -> Count;
+        Function -> Name = Instruction -> Destination.Symbol;
+    }
+
+    for (size_t i = 0; i < *OutFunctionCount; ++i) {
+        CodegenFunction *Function = &Functions[i];
+        if (!CodegenMeasureRange(Context, Program, Function -> Start, Function -> End, &Function -> ParameterCount, &Function -> ArgumentCapacity)) {
+            free(Functions);
+            
+            return 0;
+        }
+    }
+
+    *OutFunctions = Functions;
+    
+    return 1;
+}
+
+static CodegenFunction *CodegenFindFunction(CodegenFunction *Functions, size_t FunctionCount, SSSlice Name) {
+    for (size_t i = 0; i < FunctionCount; ++i) {
+        if (Functions[i].Name.Length == Name.Length && Functions[i].Name.Start && Name.Start && memcmp(Functions[i].Name.Start, Name.Start, Name.Length) == 0)
+            return &Functions[i];
+    }
+
+    return NULL;
+}
+
+static int CodegenValidateFunctions(CodegenContext *Context, SSProgram *Program, size_t MainEnd, CodegenFunction *Functions, size_t FunctionCount) {
+    for (size_t i = 0; i < FunctionCount; ++i) {
+        for (size_t j = i + 1; j < FunctionCount; ++j) {
+            if (Functions[i].Name.Length == Functions[j].Name.Length && memcmp(Functions[i].Name.Start, Functions[j].Name.Start, Functions[i].Name.Length) == 0) {
+                CodegenSetError(Context, "duplicate function definition '%.*s'", (int) Functions[i].Name.Length, Functions[i].Name.Start);
+                
+                return 0;
+            }
+        }
+    }
+
+    for (size_t i = 0; i < Program -> Count; ++i) {
+        SSInstruction *Instruction = &Program -> Instructions[i];
+        if (Instruction -> Op != SS_OP_CALL)
+            continue;
+
+        if (Instruction -> Source1.Type != SS_OPERAND_SYMBOL) {
+            CodegenSetError(Context, "CALL instruction does not reference a named function");
+            
+            return 0;
+        }
+
+        CodegenFunction *Function = CodegenFindFunction(Functions, FunctionCount, Instruction -> Source1.Symbol);
+        if (!Function) {
+            CodegenSetError(Context, "call to undefined function '%.*s'", (int) Instruction -> Source1.Symbol.Length, Instruction -> Source1.Symbol.Start);
+            
+            return 0;
+        }
+
+        size_t ArgumentCount = 0;
+        if (!CodegenReadIndex(Context, Instruction -> Source2, &ArgumentCount, "call argument count"))
+            return 0;
+
+        if (ArgumentCount != Function -> ParameterCount) {
+            CodegenSetError(Context, "function '%.*s' expects %zu arguments, but call supplies %zu", (int) Function -> Name.Length, Function -> Name.Start, Function -> ParameterCount, ArgumentCount);
+            
+            return 0;
+        }
+    }
+
+    (void) MainEnd;
+
+    return 1;
+}
+
+static int CodegenEmitFunction(CodegenContext *Context, SSProgram *Program, CodegenFunction *Function) {
+    CodegenVariableList Variables = {0};
+    CodegenRegisterList Registers = {0};
+
+    if (!CodegenCollectStorage(Context, Program, Function -> Start, Function -> End, &Variables, &Registers))
+        goto Failure;
+
+    if (!CodegenWrite(Context, "\nstatic KValue ") || !CodegenWriteFunctionName(Context, Function -> Name) || !CodegenWrite(Context, "(const KValue *__k_args, size_t __k_arg_count) {\n"))
+        goto Failure;
+
+    if (!CodegenWriteStorageDeclarations(Context, &Variables, &Registers) || !CodegenWriteArgumentArray(Context, Function -> ArgumentCapacity))
+        goto Failure;
+
+    if (!CodegenWrite(Context, "    KValue __k_return_value = KNone();\n    if (__k_arg_count != %zu) KPanic(\"function called with an incorrect argument count (expected %%zu, got %%zu)\", (size_t)%zu, __k_arg_count);\n\n", Function -> ParameterCount, Function -> ParameterCount))
+        goto Failure;
+
+    for (size_t i = Function -> Start; i < Function -> End; ++i) {
+        SSInstruction *Instruction = &Program -> Instructions[i];
+        
+        Context -> CurrentSpan = DiagnosticSpanMake(Instruction -> Line, Instruction -> Column, 1);
+
+        if (!CodegenWrite(Context, "    ") || !CodegenEmitInstruction(Context, Instruction, i, 1, Function -> ParameterCount, Function -> ArgumentCapacity))
+            goto Failure;
+    }
+
+    if (!CodegenWrite(Context, "    goto __k_function_cleanup;\n\n__k_function_cleanup: ;\n"))
+        goto Failure;
+
+    if (!CodegenReleaseArgumentArray(Context, Function -> ArgumentCapacity))
+        goto Failure;
+
+    for (size_t i = 0; i < Registers.Count; ++i) {
+        if (!CodegenWrite(Context, "    KRelease(&") || !CodegenWriteRegisterName(Context, Registers.Items[i]) || !CodegenWrite(Context, ");\n"))
+            goto Failure;
+    }
+
+    for (size_t i = 0; i < Variables.Count; ++i) {
+        if (!CodegenWrite(Context, "    KRelease(&") || !CodegenWriteVariableName(Context, Variables.Items[i]) || !CodegenWrite(Context, ");\n"))
+            goto Failure;
+    }
+
+    if (!CodegenWrite(Context, "    return __k_return_value;\n}\n"))
+        goto Failure;
+
+    free(Variables.Items);
+    free(Registers.Items);
+    
+    return 1;
+
+    Failure:
+        free(Variables.Items);
+        free(Registers.Items);
+
+    return 0;
+}
+
 int CodegenGenerate(CodegenContext *Context, SSProgram *Program) {
     if (!Context)
         return 0;
@@ -693,14 +1104,36 @@ int CodegenGenerate(CodegenContext *Context, SSProgram *Program) {
         return 0;
     }
 
+    CodegenFunction *Functions = NULL;
+
+    size_t FunctionCount = 0;
+    size_t MainEnd = 0;
+    size_t MainParameterCount = 0;
+    size_t MainArgumentCapacity = 0;
+
     CodegenVariableList Variables = {0};
     CodegenRegisterList Registers = {0};
 
-    if (!CodegenCollectStorage(Context, Program, &Variables, &Registers))
+    if (!CodegenBuildFunctionList(Context, Program, &Functions, &FunctionCount, &MainEnd))
+        goto Failure;
+
+    if (!CodegenMeasureRange(Context, Program, 0, MainEnd, &MainParameterCount, &MainArgumentCapacity))
+        goto Failure;
+
+    if (!CodegenCollectStorage(Context, Program, 0, MainEnd, &Variables, &Registers))
+        goto Failure;
+
+    if (!CodegenValidateFunctions(Context, Program, MainEnd, Functions, FunctionCount))
         goto Failure;
 
     if (!CodegenWrite(Context, "/* Generated by Koboi C Codegen. Do not edit. */\n") || !CodegenWrite(Context, "#include <stdint.h>\n#include <stddef.h>\n#include <math.h>\n"))
         goto Failure;
+
+    if (MainParameterCount != 0) {
+        CodegenSetError(Context, "PARAM instruction appears in top-level code");
+        
+        goto Failure;
+    }
 
     if (Context -> Configuration.Debug) {
         if (!CodegenWrite(Context, "#ifndef KOBOI_DEBUG\n#define KOBOI_DEBUG 1\n#endif\n"))
@@ -711,36 +1144,56 @@ int CodegenGenerate(CodegenContext *Context, SSProgram *Program) {
         if (!CodegenWrite(Context, "#include \"CodegenRuntime.h\"\n"))
             goto Failure;
     }
+    
+    for (size_t i = 0; i < FunctionCount; ++i) {
+        if (!CodegenWrite(Context, "static KValue ") || !CodegenWriteFunctionName(Context, Functions[i].Name) || !CodegenWrite(Context, "(const KValue *__k_args, size_t __k_arg_count);\n"))
+            goto Failure;
+    }
 
-    if (!CodegenWrite(Context, "\nint main(void) {\n   int __k_exit_code = 0;\n"))
+    for (size_t i = 0; i < FunctionCount; ++i) {
+        if (!CodegenEmitFunction(Context, Program, &Functions[i]))
+            goto Failure;
+    }
+    
+    if (!CodegenWrite(Context, "\nint main(void) {\n    int __k_exit_code = 0;\n"))
         goto Failure;
 
-    for (size_t i = 0; i < Registers.Count; ++i) {
-        if (!CodegenWrite(Context, "    KValue ") || !CodegenWriteRegisterName(Context, Registers.Items[i]) || !CodegenWrite(Context, " = KNone();\n"))
-            goto Failure;
-    }
-
-    for (size_t i = 0; i < Variables.Count; ++i) {
-        if (!CodegenWrite(Context, "    KValue ") || !CodegenWriteVariableName(Context, Variables.Items[i]) || !CodegenWrite(Context, " = KNone();\n"))
-            goto Failure;
-    }
+     if (!CodegenWriteStorageDeclarations(Context, &Variables, &Registers) || !CodegenWriteArgumentArray(Context, MainArgumentCapacity))
+        goto Failure;
 
     if (!CodegenWrite(Context, "\n    KRuntimeInitialize();\n\n"))
         goto Failure;
 
-    for (size_t i = 0; i < Program -> Count; ++i) {
+    for (size_t i = 0; i < MainEnd; ++i) {
         SSInstruction *Instruction = &Program -> Instructions[i];
 
         Context -> CurrentSpan = DiagnosticSpanMake(Instruction -> Line, Instruction -> Column, 1);
 
-        if (!CodegenWrite(Context, "    "))
+        if (!CodegenWrite(Context, "    ") || !CodegenEmitInstruction(Context, Instruction, i, 0, 0, MainArgumentCapacity))
             goto Failure;
+    }
 
-        if (!CodegenEmitInstruction(Context, Instruction, i))
+    SSSlice EntryName = {
+        .Start = "main",
+        .Length = sizeof("main") - 1
+    };
+
+    CodegenFunction *Entry = CodegenFindFunction(Functions, FunctionCount, EntryName);
+    if (Entry) {
+        if (Entry -> ParameterCount != 0) {
+            CodegenSetError(Context, "entry function 'main' must not have parameters");
+
+            goto Failure;
+        }
+
+        if (!CodegenWrite(Context, "    { KValue __k_entry_result = ") || !CodegenWriteFunctionName(Context, Entry -> Name) || !CodegenWrite(Context, "(NULL, 0); KRelease(&__k_entry_result); }\n"))
             goto Failure;
     }
 
     if (!CodegenWrite(Context, "\n    goto __k_cleanup;\n\n__k_cleanup: ;\n"))
+        goto Failure;
+
+    if (!CodegenReleaseArgumentArray(Context, MainArgumentCapacity))
         goto Failure;
 
     for (size_t i = 0; i < Registers.Count; ++i) {
@@ -753,9 +1206,10 @@ int CodegenGenerate(CodegenContext *Context, SSProgram *Program) {
             goto Failure;
     }
 
-    if (!CodegenWrite(Context, "    KRuntimeShutdown();\n    return __k_exit_code;\n" "}\n"))
+    if (!CodegenWrite(Context, "    KRuntimeShutdown();\n    return __k_exit_code;\n}\n"))
         goto Failure;
 
+    free(Functions);
     free(Variables.Items);
     free(Registers.Items);
 
@@ -768,6 +1222,7 @@ int CodegenGenerate(CodegenContext *Context, SSProgram *Program) {
     return 1;
 
     Failure:
+        free(Functions);
         free(Variables.Items);
         free(Registers.Items);
         

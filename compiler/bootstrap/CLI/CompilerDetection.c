@@ -205,16 +205,16 @@ int CompileCSource(const char *SourceFile, const char *OutputFile, const char *R
 
     #ifdef _WIN32
         if (Compiler == C_COMPILER_MSVC) {
-            snprintf(Command, CommandSize, "cl /nologo /std:c11 /W4 %s %s /Fe:%s", Debug ? "/Zi" : "", QuotedSource, QuotedOutput);
+            snprintf(Command, CommandSize, "cl /nologo /std:c11 /w /W4 %s %s /Fe:%s", Debug ? "/Zi" : "", QuotedSource, QuotedOutput);
         } else {
             const char *CompilerExecutable = Compiler == C_COMPILER_CLANG ? "clang" : Compiler == C_COMPILER_GCC ? "gcc" : "cc";
 
-            snprintf(Command, CommandSize, "%s -std=c11 -Wall -Wextra %s %s -o %s", CompilerExecutable, Debug ? "-g" : "",QuotedSource, QuotedOutput);
+            snprintf(Command, CommandSize, "%s -std=c11 -w -Wall -Wextra %s %s -o %s", CompilerExecutable, Debug ? "-g" : "",QuotedSource, QuotedOutput);
         }
     #else
         const char *CompilerExecutable = Compiler == C_COMPILER_CLANG ? "clang" : Compiler == C_COMPILER_GCC ? "gcc" : "cc";
 
-        snprintf(Command, CommandSize, "%s -std=c11 -Wall -Wextra %s %s -o %s", CompilerExecutable, Debug ? "-g" : "", QuotedSource, QuotedOutput);
+        snprintf(Command, CommandSize, "%s -std=c11 -w -Wall -Wextra %s %s -o %s", CompilerExecutable, Debug ? "-g" : "", QuotedSource, QuotedOutput);
     #endif
 
     int Result = system(Command);

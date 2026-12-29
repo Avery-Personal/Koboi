@@ -304,7 +304,7 @@
     
         KInt Position = KIndexOf(Index);
         if (Position < 0 || (size_t) Position >= Base.As.Array -> Count)
-            KPanic("index %lld is out of range (length %zu)", (uint32_t) Position, Base.As.Array -> Count);
+            KPanic("index %lld is out of range (length %zu)", (long long) Position, Base.As.Array -> Count);
         return Base.As.Array -> Items[Position];
     }
 

@@ -4,6 +4,7 @@
 
 //#define SS_DEBUG
 #include "SS.h"
+#include "../../Common/KoboiBuiltins.h"
 
 static int TemporaryCounter = 0;
 static int ErrorCount = 0;
@@ -889,9 +890,20 @@ int LowerIdentifierExpression(SSContext *Context) {
         if (Count < 0)
             return -1;
 
+        const KoboiBuiltin *Builtin = IsPath ? NULL : KoboiFindBuiltin(Start, Length);
+        if (Builtin && !KoboiBuiltinAcceptsArgumentCount(Builtin, Count)) {
+            ReportError(Context, "built-in function called with an invalid number of arguments");
+
+            return -1;
+        }
+
         int Result = NewTemporary();
 
-        Emit(Context -> Program, SS_OP_CALL, OperandRegister(Result), OperandSymbol(Start, Length), OperandConstantInt((int64_t) Count));
+        if (Builtin) {
+            Emit(Context -> Program, SS_OP_SYS, OperandRegister(Result), OperandSymbol(Builtin -> Name, (uint32_t) Builtin -> NameLength), OperandConstantInt((int64_t) Count));
+        } else {
+            Emit(Context -> Program, SS_OP_CALL, OperandRegister(Result), OperandSymbol(Start, Length), OperandConstantInt((int64_t) Count));
+        }
 
         return Result;
     }
@@ -1902,6 +1914,12 @@ int LowerFunction(SSContext *Context) {
     }
 
     Token *Name = Advance(Context);
+
+    if (KoboiFindBuiltin(Name -> Start, Name -> Length)) {
+        ReportError(Context, "cannot redeclare a reserved built-in function name");
+
+        return 0;
+    }
 
     int SavedTemporary = TemporaryCounter;
 
