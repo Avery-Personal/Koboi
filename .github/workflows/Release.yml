@@ -34,7 +34,7 @@ jobs:
         shell: bash
         run: |
           if [ "${{ matrix.os }}" == "windows-latest" ]; then
-            gcc compiler/bootstrap/CLI/Koboi.c compiler/bootstrap/Frontend/Lexer/Lexer.c compiler/bootstrap/CLI/CLI.c compiler/bootstrap/CLI/CompilerDetection.c compiler/bootstrap/CLI/Directory.c compiler/bootstrap/Middleend/SyntaxTapeS/SS.c compiler/bootstrap/Middleend/Semantics/SSSS.c compiler/bootstrap/Backend/Codegen/Codegen.c compiler/bootstrap/Diagnostics/Diagnostics.c -o Koboi-Windows.exe
+            gcc compiler/bootstrap/CLI/Koboi.c compiler/bootstrap/Frontend/Lexer/Lexer.c compiler/bootstrap/CLI/CLI.c compiler/bootstrap/CLI/CompilerDetection.c compiler/bootstrap/CLI/Directory.c compiler/bootstrap/Middleend/SyntaxTapeS/SS.c compiler/bootstrap/Middleend/Semantics/SSSS.c compiler/bootstrap/Backend/Codegen/Codegen.c compiler/bootstrap/Diagnostics/Diagnostics.c -o Koboi-Windows.exe -lbcrypt
           elif [ "${{ matrix.os }}" == "macos-latest" ]; then
             gcc compiler/bootstrap/CLI/Koboi.c compiler/bootstrap/Frontend/Lexer/Lexer.c compiler/bootstrap/CLI/CLI.c compiler/bootstrap/CLI/CompilerDetection.c compiler/bootstrap/CLI/Directory.c compiler/bootstrap/Middleend/SyntaxTapeS/SS.c compiler/bootstrap/Middleend/Semantics/SSSS.c compiler/bootstrap/Backend/Codegen/Codegen.c compiler/bootstrap/Diagnostics/Diagnostics.c -o Koboi-MacOS
           else
