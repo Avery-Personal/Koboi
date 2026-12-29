@@ -1,3 +1,16 @@
+#ifdef _WIN32
+    #define _CRT_RAND_S
+    #define _CRT_SECURE_NO_WARNINGS
+#else
+    #ifndef _POSIX_C_SOURCE
+        #define _POSIX_C_SOURCE 200809L
+    #endif
+
+    #ifndef _DEFAULT_SOURCE
+        #define _DEFAULT_SOURCE
+    #endif
+#endif
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdarg.h>
@@ -9,6 +22,9 @@
 #ifdef _WIN32
     #include <windows.h>
     #include <direct.h>
+    #include <bcrypt.h>
+
+    //#pragma comment(lib, "bcrypt.lib")
 
     #define SEPARATOR '\\'
 #else
@@ -25,19 +41,6 @@
 #endif
 
 #include "Directory.h"
-
-#ifdef _WIN32
-    #define _CRT_RAND_S
-    #define _CRT_SECURE_NO_WARNINGS
-#else
-    #ifndef _POSIX_C_SOURCE
-        #define _POSIX_C_SOURCE 200809L
-    #endif
-
-    #ifndef _DEFAULT_SOURCE
-        #define _DEFAULT_SOURCE
-    #endif
-#endif
 
 #ifndef PATH_MAX
     #define PATH_MAX 4096
@@ -132,16 +135,17 @@ char *PathStem(const char *Path) {
 
 static int RandomBytes(unsigned char *Buffer, size_t Length) {
     #ifdef _WIN32
-        for (size_t i = 0; i < Length; i++) {
-            unsigned int Value;
+        return BCryptGenRandom(NULL, Buffer, (ULONG) Length, BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0;
+        //for (size_t i = 0; i < Length; i++) {
+        //    unsigned int Value;
 
-            if (rand_s(&Value) != 0)
-                return 0;
+        //    if (rand_s(&Value) != 0)
+        //        return 0;
 
-            Buffer[i] = (unsigned char) Value;
-        }
+        //    Buffer[i] = (unsigned char) Value;
+        //}
 
-        return 1;
+        //return 1;
     #else
         FILE *Source = fopen("/dev/urandom", "rb");
         if (Source) {
@@ -477,7 +481,7 @@ static int SameFile(const char *Left, const char *Right) {
     #endif
 }
 
-static int CopyFile(const char *Source, const char *Destination) {
+static int DirectoryCopyFile(const char *Source, const char *Destination) {
     if (SameFile(Source, Destination))
         return 1;
 
@@ -541,7 +545,7 @@ int InstallRuntime(const char *argv, const char *SourceTreeHint, const char *Des
         return 0;
     }
 
-    int Success = CopyFile(Source, Destination);
+    int Success = DirectoryCopyFile(Source, Destination);
 
     free(Source);
     free(Destination);
