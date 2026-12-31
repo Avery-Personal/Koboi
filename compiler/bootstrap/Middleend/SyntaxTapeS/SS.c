@@ -5,9 +5,7 @@
 //#define SS_DEBUG
 #include "SS.h"
 #include "../../Common/KoboiBuiltins.h"
-
-static int TemporaryCounter = 0;
-static int ErrorCount = 0;
+#include "../../Common/KoboiRuntime.h"
 
 static uint32_t EmitLine = 0;
 static uint32_t EmitColumn = 0;
@@ -193,13 +191,15 @@ void SSContextDestroy(SSContext *Context) {
     free(Context);
 }
 
-static void Emit(SSProgram *Program, SSOp Op, SSOperand Destination, SSOperand S1, SSOperand S2) {
+static void Emit(SSContext *Context, SSOp Op, SSOperand Destination, SSOperand S1, SSOperand S2) {
+    SSProgram *Program = Context -> Program;
+
     if (Program -> Count >= Program -> Capacity) {
         size_t NewCapacity = Program -> Capacity ? Program -> Capacity * 2 : 64;
 
         SSInstruction *Grown = realloc(Program -> Instructions, sizeof(SSInstruction) * NewCapacity);
         if (!Grown) {
-            fprintf(stderr, "[SS] out of memory\n");
+            ReportError(Context, "out of memory\n");
 
             exit(1);
         }
@@ -210,13 +210,16 @@ static void Emit(SSProgram *Program, SSOp Op, SSOperand Destination, SSOperand S
 
     SSInstruction Instruction = {
         .Op = Op,
+
         .Destination = Destination,
         .Source1 = S1,
         .Source2 = S2,
 
-        .Line = EmitLine,
-        .Column = EmitColumn,
-        .Offset = EmitOffset,
+        .FileID = Context -> FileID,
+
+        .Line = Context -> CurrentLine,
+        .Column = Context -> CurrentColumn,
+        .Offset = Context -> CurrentOffset
     };
 
     Program -> Instructions[Program -> Count++] = Instruction;
@@ -327,8 +330,8 @@ static SSOperand OperandRegister(int Register) {
     return Op;
 }
 
-static int NewTemporary(void) {
-    return TemporaryCounter++;
+static int NewTemporary(SSContext *Context) {
+    return Context -> TemporaryCounter++;
 }
 
 Token *Peek(SSContext *Context) {
@@ -410,7 +413,7 @@ static void ReportError(SSContext *Context, const char *Message) {
     else
         fprintf(stderr, "[SS] error at %u:%u: %s\n", Current -> Line, Current -> Column, Message);
 
-    ErrorCount++;
+    Context -> ErrorCount++;
 }
 
 int Consume(SSContext *Context, TokenType Type, const char *Message) {
@@ -477,7 +480,16 @@ uint32_t NewLabel(SSProgram *Program) {
 }
 
 void EmitLabel(SSContext *Context, uint32_t Label) {
-    Emit(Context -> Program, SS_OP_LABEL, OperandLabel(Label), OperandNone(), OperandNone());
+    Emit(Context, SS_OP_LABEL, OperandLabel(Label), OperandNone(), OperandNone());
+}
+
+static int SSIsFunctionLabel(const SSInstruction *Instruction) {
+    return Instruction -> Op == SS_OP_LABEL && Instruction -> Destination.Type == SS_OPERAND_SYMBOL;
+}
+
+static void SSShiftLabel(SSOperand *Operand, uint32_t Base) {
+    if (Operand -> Type == SS_OPERAND_LABEL)
+        Operand -> Offset += (int) Base;
 }
 
 static int PushLoop(SSContext *Context, uint32_t Start, uint32_t End) {
@@ -507,7 +519,7 @@ static uint32_t BeginScope(SSContext *Context, uint32_t *Outer) {
 
     Context -> CurrentScope = Scope;
 
-    Emit(Context -> Program, SS_OP_SCOPE_BEGIN, OperandConstantInt((int64_t) Scope), OperandNone(), OperandNone());
+    Emit(Context, SS_OP_SCOPE_BEGIN, OperandConstantInt((int64_t) Scope), OperandNone(), OperandNone());
 
     return Scope;
 }
@@ -519,10 +531,10 @@ static void EndScope(SSContext *Context, uint32_t Scope, uint32_t Outer) {
             break;
 
         if (Entry -> Kind == SS_KIND_OWNED && !Entry -> Pinned)
-            Emit(Context -> Program, SS_OP_FREE, OperandNone(), OperandVariable(Entry -> Start, Entry -> Length), OperandConstantInt(SS_FREE_SCOPE));
+            Emit(Context, SS_OP_FREE, OperandNone(), OperandVariable(Entry -> Start, Entry -> Length), OperandConstantInt(SS_FREE_SCOPE));
     }
 
-    Emit(Context -> Program, SS_OP_SCOPE_END, OperandConstantInt((int64_t) Scope), OperandNone(), OperandNone());
+    Emit(Context, SS_OP_SCOPE_END, OperandConstantInt((int64_t) Scope), OperandNone(), OperandNone());
 
     ReleaseSymbols(Scope);
 
@@ -673,9 +685,9 @@ int LowerBinary(SSContext *Context, int Precedence) {
         if (Right < 0)
             return -1;
 
-        int Result = NewTemporary();
+        int Result = NewTemporary(Context);
 
-        Emit(Context -> Program, BinaryOp(Type), OperandRegister(Result), OperandRegister(Left), OperandRegister(Right));
+        Emit(Context, BinaryOp(Type), OperandRegister(Result), OperandRegister(Left), OperandRegister(Right));
 
         Left = Result;
     }
@@ -692,9 +704,9 @@ int LowerUnary(SSContext *Context) {
         if (Value < 0)
             return -1;
 
-        int Result = NewTemporary();
+        int Result = NewTemporary(Context);
 
-        Emit(Context -> Program, SS_OP_SUB, OperandRegister(Result), OperandConstantInt(0), OperandRegister(Value));
+        Emit(Context, SS_OP_SUB, OperandRegister(Result), OperandConstantInt(0), OperandRegister(Value));
 
         return Result;
     }
@@ -704,9 +716,9 @@ int LowerUnary(SSContext *Context) {
         if (Value < 0)
             return -1;
 
-        int Result = NewTemporary();
+        int Result = NewTemporary(Context);
 
-        Emit(Context -> Program, SS_OP_NOT, OperandRegister(Result), OperandRegister(Value), OperandNone());
+        Emit(Context, SS_OP_NOT, OperandRegister(Result), OperandRegister(Value), OperandNone());
 
         return Result;
     }
@@ -716,9 +728,9 @@ int LowerUnary(SSContext *Context) {
         if (Pointer < 0)
             return -1;
 
-        int Result = NewTemporary();
+        int Result = NewTemporary(Context);
 
-        Emit(Context -> Program, SS_OP_LOAD_MEM, OperandRegister(Result), OperandRegister(Pointer), OperandConstantInt(0));
+        Emit(Context, SS_OP_LOAD_MEM, OperandRegister(Result), OperandRegister(Pointer), OperandConstantInt(0));
 
         return Result;
     }
@@ -733,14 +745,14 @@ int LowerOwnership(SSContext *Context) {
     if (!Consume(Context, TOKEN_AMPERSAND, "expected '&'"))
         return -1;
 
-    int Result = NewTemporary();
+    int Result = NewTemporary(Context);
 
     if (Check(Context, TOKEN_IDENTIFIER) || Check(Context, TOKEN_IDENTIFIER_SPECIAL)) {
         TokenType Next = PeekAhead(Context, 1) -> Type;
         if (Next != TOKEN_LBRACKET && Next != TOKEN_DOT && Next != TOKEN_LPAREN && Next != TOKEN_DOUBLE_COLON) {
             Token *Name = Advance(Context);
 
-            Emit(Context -> Program, SS_OP_ADDR_OF, OperandRegister(Result), OperandVariable(Name -> Start, Name -> Length), OperandNone());
+            Emit(Context, SS_OP_ADDR_OF, OperandRegister(Result), OperandVariable(Name -> Start, Name -> Length), OperandNone());
 
             return Result;
         }
@@ -750,7 +762,7 @@ int LowerOwnership(SSContext *Context) {
     if (Target < 0)
         return -1;
 
-    Emit(Context -> Program, SS_OP_ADDR_OF, OperandRegister(Result), OperandRegister(Target), OperandNone());
+    Emit(Context, SS_OP_ADDR_OF, OperandRegister(Result), OperandRegister(Target), OperandNone());
 
     return Result;
 }
@@ -803,9 +815,9 @@ int LowerLiteral(SSContext *Context) {
             return -1;
     }
 
-    int Result = NewTemporary();
+    int Result = NewTemporary(Context);
 
-    Emit(Context -> Program, SS_OP_CONST, OperandRegister(Result), Constant, OperandNone());
+    Emit(Context, SS_OP_CONST, OperandRegister(Result), Constant, OperandNone());
 
     return Result;
 }
@@ -856,7 +868,7 @@ int LowerArguments(SSContext *Context) {
     }
 
     for (size_t i = 0; i < Count; i++)
-        Emit(Context -> Program, SS_OP_ARG, OperandRegister(Registers[i]), OperandConstantInt((int64_t) i), OperandNone());
+        Emit(Context, SS_OP_ARG, OperandRegister(Registers[i]), OperandConstantInt((int64_t) i), OperandNone());
 
     free(Registers);
 
@@ -891,26 +903,36 @@ int LowerIdentifierExpression(SSContext *Context) {
             return -1;
 
         const KoboiBuiltin *Builtin = IsPath ? NULL : KoboiFindBuiltin(Start, Length);
+        const KoboiRuntime *Runtime = IsPath ? NULL : KoboiFindRuntime(Start, Length);
+        
         if (Builtin && !KoboiBuiltinAcceptsArgumentCount(Builtin, Count)) {
             ReportError(Context, "built-in function called with an invalid number of arguments");
 
             return -1;
         }
+        
+        if (Runtime && !KoboiRuntimeAcceptsArgumentCount(Runtime, Count)) {
+            ReportError(Context, "runtime function called with an invalid number of arguments");
 
-        int Result = NewTemporary();
+            return -1;
+        }
+
+        int Result = NewTemporary(Context);
 
         if (Builtin) {
-            Emit(Context -> Program, SS_OP_SYS, OperandRegister(Result), OperandSymbol(Builtin -> Name, (uint32_t) Builtin -> NameLength), OperandConstantInt((int64_t) Count));
+            Emit(Context, SS_OP_SYS, OperandRegister(Result), OperandSymbol(Builtin -> Name, (uint32_t) Builtin -> NameLength), OperandConstantInt((int64_t) Count));
+        } else if (Runtime) {
+            Emit(Context, SS_OP_SYS, OperandRegister(Result), OperandSymbol(Runtime -> Name, (uint32_t) Runtime -> NameLength), OperandConstantInt((int64_t) Count));
         } else {
-            Emit(Context -> Program, SS_OP_CALL, OperandRegister(Result), OperandSymbol(Start, Length), OperandConstantInt((int64_t) Count));
+            Emit(Context, SS_OP_CALL, OperandRegister(Result), OperandSymbol(Start, Length), OperandConstantInt((int64_t) Count));
         }
 
         return Result;
     }
 
-    int Result = NewTemporary();
+    int Result = NewTemporary(Context);
 
-    Emit(Context -> Program, SS_OP_LOAD, OperandRegister(Result), IsPath ? OperandSymbol(Start, Length) : OperandVariable(Start, Length), OperandNone());
+    Emit(Context, SS_OP_LOAD, OperandRegister(Result), IsPath ? OperandSymbol(Start, Length) : OperandVariable(Start, Length), OperandNone());
 
     return Result;
 }
@@ -955,7 +977,7 @@ int LowerPrimary(SSContext *Context) {
             Advance(Context);
             SkipNewlines(Context);
 
-            Result = NewTemporary();
+            Result = NewTemporary(Context);
 
             int64_t Index = 0;
 
@@ -965,7 +987,7 @@ int LowerPrimary(SSContext *Context) {
                 if (Element < 0)
                     return -1;
 
-                Emit(Context -> Program, SS_OP_STORE_MEM, OperandRegister(Result), OperandRegister(Element), OperandConstantInt(Index++));
+                Emit(Context, SS_OP_STORE_MEM, OperandRegister(Result), OperandRegister(Element), OperandConstantInt(Index++));
 
                 SkipNewlines(Context);
 
@@ -1008,9 +1030,9 @@ int LowerPrimary(SSContext *Context) {
             if (!Consume(Context, TOKEN_RBRACKET, "expected ']' after index"))
                 return -1;
 
-            int Loaded = NewTemporary();
+            int Loaded = NewTemporary(Context);
 
-            Emit(Context -> Program, SS_OP_LOAD_MEM, OperandRegister(Loaded), OperandRegister(Result), OperandRegister(Index));
+            Emit(Context, SS_OP_LOAD_MEM, OperandRegister(Loaded), OperandRegister(Result), OperandRegister(Index));
 
             Result = Loaded;
         } else if (Check(Context, TOKEN_DOT)) {
@@ -1023,9 +1045,9 @@ int LowerPrimary(SSContext *Context) {
             }
 
             Token *Field = Advance(Context);
-            int Loaded = NewTemporary();
+            int Loaded = NewTemporary(Context);
 
-            Emit(Context -> Program, SS_OP_LOAD_MEM, OperandRegister(Loaded), OperandRegister(Result), OperandSymbol(Field -> Start, Field -> Length));
+            Emit(Context, SS_OP_LOAD_MEM, OperandRegister(Loaded), OperandRegister(Result), OperandSymbol(Field -> Start, Field -> Length));
 
             Result = Loaded;
         } else if (Check(Context, TOKEN_LPAREN)) {
@@ -1034,9 +1056,9 @@ int LowerPrimary(SSContext *Context) {
             if (Count < 0)
                 return -1;
 
-            int Called = NewTemporary();
+            int Called = NewTemporary(Context);
 
-            Emit(Context -> Program, SS_OP_CALL_INDIRECT, OperandRegister(Called), OperandRegister(Result), OperandConstantInt((int64_t) Count));
+            Emit(Context, SS_OP_CALL_INDIRECT, OperandRegister(Called), OperandRegister(Result), OperandConstantInt((int64_t) Count));
 
             Result = Called;
         } else {
@@ -1176,7 +1198,7 @@ int LowerDeclaration(SSContext *Context) {
     SSOwnershipKind Kind = KindFromType(Type);
     SSOperand Variable = OperandVariable(Name -> Start, Name -> Length);
 
-    Emit(Context -> Program, SS_OP_DECLARE, Variable, Type, Flags ? OperandConstantInt(Flags) : OperandNone());
+    Emit(Context, SS_OP_DECLARE, Variable, Type, Flags ? OperandConstantInt(Flags) : OperandNone());
 
     if (Match(Context, TOKEN_EQUAL)) {
         SkipNewlines(Context);
@@ -1192,7 +1214,7 @@ int LowerDeclaration(SSContext *Context) {
         if (Kind == SS_KIND_UNKNOWN)
             Kind = ExpressionKind(Context, Start, Value);
 
-        Emit(Context -> Program, SS_OP_STORE, Variable, OperandRegister(Value), OperandNone());
+        Emit(Context, SS_OP_STORE, Variable, OperandRegister(Value), OperandNone());
     }
 
     DeclareSymbol(Context, Name -> Start, Name -> Length, Kind, Flags != 0);
@@ -1317,9 +1339,9 @@ static int LowerLValue(SSContext *Context, SSLValue *Target) {
 
     while (Check(Context, TOKEN_LBRACKET) || Check(Context, TOKEN_DOT)) {
         if (Target -> IsMemory) {
-            int Loaded = NewTemporary();
+            int Loaded = NewTemporary(Context);
 
-            Emit(Context -> Program, SS_OP_LOAD_MEM, OperandRegister(Loaded), Target -> Base, Target -> Selector);
+            Emit(Context, SS_OP_LOAD_MEM, OperandRegister(Loaded), Target -> Base, Target -> Selector);
 
             Target -> Base = OperandRegister(Loaded);
         }
@@ -1379,7 +1401,7 @@ int LowerAssignment(SSContext *Context) {
     if (Type == TOKEN_EQUAL && !Target.IsMemory && Target.Base.Type == SS_OPERAND_VARIABLE && !IsDeclared(Target.Base.Variable.Start, Target.Base.Variable.Length)) {
         Inferred = 1;
 
-        Emit(Context -> Program, SS_OP_DECLARE, Target.Base, OperandNone(), OperandNone());
+        Emit(Context, SS_OP_DECLARE, Target.Base, OperandNone(), OperandNone());
     }
 
     size_t Start = Context -> Program -> Count;
@@ -1397,21 +1419,21 @@ int LowerAssignment(SSContext *Context) {
     int Stored = Value;
 
     if (Type != TOKEN_EQUAL) {
-        int Current = NewTemporary();
-        int Result = NewTemporary();
+        int Current = NewTemporary(Context);
+        int Result = NewTemporary(Context);
 
         if (Target.IsMemory)
-            Emit(Context -> Program, SS_OP_LOAD_MEM, OperandRegister(Current), Target.Base, Target.Selector);
+            Emit(Context, SS_OP_LOAD_MEM, OperandRegister(Current), Target.Base, Target.Selector);
         else
-            Emit(Context -> Program, SS_OP_LOAD, OperandRegister(Current), Target.Base, OperandNone());
+            Emit(Context, SS_OP_LOAD, OperandRegister(Current), Target.Base, OperandNone());
 
-        Emit(Context -> Program, Type == TOKEN_PLUS_EQUAL ? SS_OP_ADD : SS_OP_SUB, OperandRegister(Result), OperandRegister(Current), OperandRegister(Value));
+        Emit(Context, Type == TOKEN_PLUS_EQUAL ? SS_OP_ADD : SS_OP_SUB, OperandRegister(Result), OperandRegister(Current), OperandRegister(Value));
 
         Stored = Result;
     }
 
     if (Target.IsMemory) {
-        Emit(Context -> Program, SS_OP_STORE_MEM, Target.Base, OperandRegister(Stored), Target.Selector);
+        Emit(Context, SS_OP_STORE_MEM, Target.Base, OperandRegister(Stored), Target.Selector);
 
         return 1;
     }
@@ -1419,10 +1441,10 @@ int LowerAssignment(SSContext *Context) {
     if (Type == TOKEN_EQUAL && !Inferred) {
         SSSymbol *Entry = FindSymbolEntry(Target.Base.Variable.Start, Target.Base.Variable.Length);
         if (Entry && Entry -> Kind == SS_KIND_OWNED && !Entry -> Pinned)
-            Emit(Context -> Program, SS_OP_FREE, OperandNone(), Target.Base, OperandConstantInt(SS_FREE_OVERWRITE));
+            Emit(Context, SS_OP_FREE, OperandNone(), Target.Base, OperandConstantInt(SS_FREE_OVERWRITE));
     }
 
-    Emit(Context -> Program, SS_OP_STORE, Target.Base, OperandRegister(Stored), OperandNone());
+    Emit(Context, SS_OP_STORE, Target.Base, OperandRegister(Stored), OperandNone());
 
     return 1;
 }
@@ -1468,7 +1490,7 @@ int LowerReturn(SSContext *Context) {
     Advance(Context);
 
     if (Check(Context, TOKEN_NEWLINE) || Check(Context, TOKEN_SEMICOLON) || Check(Context, TOKEN_RBRACE) || Check(Context, TOKEN_EOF) || LineBreakBefore(Context)) {
-        Emit(Context -> Program, SS_OP_RET, OperandNone(), OperandNone(), OperandNone());
+        Emit(Context, SS_OP_RET, OperandNone(), OperandNone(), OperandNone());
 
         return 1;
     }
@@ -1481,7 +1503,7 @@ int LowerReturn(SSContext *Context) {
 
     ApplyOwnership(Context, Start, Value);
 
-    Emit(Context -> Program, SS_OP_RET, OperandRegister(Value), OperandNone(), OperandNone());
+    Emit(Context, SS_OP_RET, OperandRegister(Value), OperandNone(), OperandNone());
 
     return 1;
 }
@@ -1497,12 +1519,12 @@ int LowerIf(SSContext *Context) {
     uint32_t LabelElse = NewLabel(Context -> Program);
     uint32_t LabelEnd = NewLabel(Context -> Program);
 
-    Emit(Context -> Program, SS_OP_JMP_IF_NOT, OperandLabel(LabelElse), OperandRegister(Condition), OperandNone());
+    Emit(Context, SS_OP_JMP_IF_NOT, OperandLabel(LabelElse), OperandRegister(Condition), OperandNone());
 
     if (!LowerBlock(Context))
         return 0;
 
-    Emit(Context -> Program, SS_OP_JMP, OperandLabel(LabelEnd), OperandNone(), OperandNone());
+    Emit(Context, SS_OP_JMP, OperandLabel(LabelEnd), OperandNone(), OperandNone());
 
     EmitLabel(Context, LabelElse);
 
@@ -1539,7 +1561,7 @@ int LowerWhile(SSContext *Context) {
     if (Condition < 0)
         return 0;
 
-    Emit(Context -> Program, SS_OP_JMP_IF_NOT, OperandLabel(LabelEnd), OperandRegister(Condition), OperandNone());
+    Emit(Context, SS_OP_JMP_IF_NOT, OperandLabel(LabelEnd), OperandRegister(Condition), OperandNone());
 
     if (!PushLoop(Context, LabelStart, LabelEnd))
         return 0;
@@ -1551,7 +1573,7 @@ int LowerWhile(SSContext *Context) {
     if (!Success)
         return 0;
 
-    Emit(Context -> Program, SS_OP_JMP, OperandLabel(LabelStart), OperandNone(), OperandNone());
+    Emit(Context, SS_OP_JMP, OperandLabel(LabelStart), OperandNone(), OperandNone());
 
     EmitLabel(Context, LabelEnd);
 
@@ -1610,7 +1632,7 @@ int LowerFor(SSContext *Context) {
         if (Condition < 0)
             return 0;
 
-        Emit(Context -> Program, SS_OP_JMP_IF_NOT, OperandLabel(LabelEnd), OperandRegister(Condition), OperandNone());
+        Emit(Context, SS_OP_JMP_IF_NOT, OperandLabel(LabelEnd), OperandRegister(Condition), OperandNone());
     }
 
     if (!MatchSeparator(Context)) {
@@ -1643,7 +1665,7 @@ int LowerFor(SSContext *Context) {
 
     Context -> Tokens -> Cursor = AfterBody;
 
-    Emit(Context -> Program, SS_OP_JMP, OperandLabel(LabelStart), OperandNone(), OperandNone());
+    Emit(Context, SS_OP_JMP, OperandLabel(LabelStart), OperandNone(), OperandNone());
 
     EmitLabel(Context, LabelEnd);
 
@@ -1661,7 +1683,7 @@ int LowerBreak(SSContext *Context) {
         return 0;
     }
 
-    Emit(Context -> Program, SS_OP_JMP, OperandLabel(Context -> LoopStack[Context -> LoopDepth - 1].EndLabel), OperandNone(), OperandNone());
+    Emit(Context, SS_OP_JMP, OperandLabel(Context -> LoopStack[Context -> LoopDepth - 1].EndLabel), OperandNone(), OperandNone());
 
     return 1;
 }
@@ -1696,10 +1718,10 @@ static int LowerMatch(SSContext *Context) {
             if (Pattern < 0)
                 return 0;
 
-            int Condition = NewTemporary();
+            int Condition = NewTemporary(Context);
 
-            Emit(Context -> Program, SS_OP_EQ, OperandRegister(Condition), OperandRegister(Target), OperandRegister(Pattern));
-            Emit(Context -> Program, SS_OP_JMP_IF_NOT, OperandLabel(LabelNext), OperandRegister(Condition), OperandNone());
+            Emit(Context, SS_OP_EQ, OperandRegister(Condition), OperandRegister(Target), OperandRegister(Pattern));
+            Emit(Context, SS_OP_JMP_IF_NOT, OperandLabel(LabelNext), OperandRegister(Condition), OperandNone());
         }
 
         if (Match(Context, TOKEN_IF)) {
@@ -1708,7 +1730,7 @@ static int LowerMatch(SSContext *Context) {
             if (Guard < 0)
                 return 0;
 
-            Emit(Context -> Program, SS_OP_JMP_IF_NOT, OperandLabel(LabelNext), OperandRegister(Guard), OperandNone());
+            Emit(Context, SS_OP_JMP_IF_NOT, OperandLabel(LabelNext), OperandRegister(Guard), OperandNone());
         }
 
         if (!Consume(Context, TOKEN_MATCH_ARROW, "expected '=>' in match arm"))
@@ -1723,7 +1745,7 @@ static int LowerMatch(SSContext *Context) {
             return 0;
         }
 
-        Emit(Context -> Program, SS_OP_JMP, OperandLabel(LabelEnd), OperandNone(), OperandNone());
+        Emit(Context, SS_OP_JMP, OperandLabel(LabelEnd), OperandNone(), OperandNone());
 
         EmitLabel(Context, LabelNext);
 
@@ -1807,11 +1829,11 @@ static int LowerEnum(SSContext *Context) {
 
         SSOperand Variable = OperandVariable(Member -> Start, Member -> Length);
 
-        int Register = NewTemporary();
+        int Register = NewTemporary(Context);
 
-        Emit(Context -> Program, SS_OP_DECLARE, Variable, OperandType(Name -> Start, Name -> Length), OperandConstantInt(SS_DECL_CONST));
-        Emit(Context -> Program, SS_OP_CONST, OperandRegister(Register), OperandConstantInt(Value++), OperandNone());
-        Emit(Context -> Program, SS_OP_STORE, Variable, OperandRegister(Register), OperandNone());
+        Emit(Context, SS_OP_DECLARE, Variable, OperandType(Name -> Start, Name -> Length), OperandConstantInt(SS_DECL_CONST));
+        Emit(Context, SS_OP_CONST, OperandRegister(Register), OperandConstantInt(Value++), OperandNone());
+        Emit(Context, SS_OP_STORE, Variable, OperandRegister(Register), OperandNone());
 
         DeclareSymbol(Context, Member -> Start, Member -> Length, SS_KIND_COPY, 1);
 
@@ -1884,7 +1906,7 @@ int LowerParameters(SSContext *Context) {
             Name = Advance(Context);
         }
 
-        Emit(Context -> Program, SS_OP_PARAM, OperandVariable(Name -> Start, Name -> Length), OperandConstantInt((int64_t) Count), Type);
+        Emit(Context, SS_OP_PARAM, OperandVariable(Name -> Start, Name -> Length), OperandConstantInt((int64_t) Count), Type);
 
         DeclareSymbol(Context, Name -> Start, Name -> Length, KindFromType(Type) == SS_KIND_COPY ? SS_KIND_COPY : SS_KIND_BORROW, 0);
 
@@ -1914,26 +1936,25 @@ int LowerFunction(SSContext *Context) {
     }
 
     Token *Name = Advance(Context);
-
-    if (KoboiFindBuiltin(Name -> Start, Name -> Length)) {
-        ReportError(Context, "cannot redeclare a reserved built-in function name");
+    if (KoboiFindBuiltin(Name -> Start, Name -> Length) || KoboiFindRuntime(Name -> Start, Name -> Length)) {
+        ReportError(Context, "cannot redeclare a reserved compiler function name");
 
         return 0;
     }
 
-    int SavedTemporary = TemporaryCounter;
+    int SavedTemporary = Context -> TemporaryCounter;
 
-    TemporaryCounter = 0;
+    Context -> TemporaryCounter = 0;
 
     size_t LabelIndex = Context -> Program -> Count;
 
-    Emit(Context -> Program, SS_OP_LABEL, OperandSymbol(Name -> Start, Name -> Length), OperandNone(), OperandNone());
+    Emit(Context, SS_OP_LABEL, OperandSymbol(Name -> Start, Name -> Length), OperandNone(), OperandNone());
 
     uint32_t Outer;
     uint32_t Scope = BeginScope(Context, &Outer);
 
     if (LowerParameters(Context) < 0) {
-        TemporaryCounter = SavedTemporary;
+        Context -> TemporaryCounter = SavedTemporary;
 
         return 0;
     }
@@ -1942,7 +1963,7 @@ int LowerFunction(SSContext *Context) {
         SSOperand ReturnType;
 
         if (!ParseType(Context, &ReturnType)) {
-            TemporaryCounter = SavedTemporary;
+            Context -> TemporaryCounter = SavedTemporary;
 
             return 0;
         }
@@ -1954,11 +1975,11 @@ int LowerFunction(SSContext *Context) {
 
     int Success = LowerBlock(Context);
 
-    Emit(Context -> Program, SS_OP_RET, OperandNone(), OperandNone(), OperandNone());
+    Emit(Context, SS_OP_RET, OperandNone(), OperandNone(), OperandNone());
 
     EndScope(Context, Scope, Outer);
 
-    TemporaryCounter = SavedTemporary;
+    Context -> TemporaryCounter = SavedTemporary;
 
     return Success;
 }
@@ -1985,7 +2006,98 @@ static void AppendProgram(SSProgram *Destination, SSProgram *Source) {
     Destination -> Count = Needed;
 }
 
-SSProgram *LowerSS(TokenStream *Tokens) {
+SSProgram *SSMerge(SSProgram **Programs, size_t Count) {
+    if (!Programs || Count == 0)
+        return NULL;
+
+    if (Count == 1)
+        return Programs[0];
+
+    size_t Total = 0;
+
+    for (size_t i = 0; i < Count; i++) {
+        if (!Programs[i])
+            return NULL;
+
+        Total += Programs[i] -> Count;
+    }
+
+    SSProgram *Merged = calloc(1, sizeof(SSProgram));
+    size_t *Splits = malloc(sizeof(size_t) * Count);
+    uint32_t *Bases = malloc(sizeof(uint32_t) * Count);
+
+    size_t Capacity = Total ? Total : 1;
+
+    SSInstruction *Instructions = malloc(sizeof(SSInstruction) * Capacity);
+
+    if (!Merged || !Splits || !Bases || !Instructions) {
+        free(Merged);
+        free(Splits);
+        free(Bases);
+        free(Instructions);
+
+        return NULL;
+    }
+
+    uint32_t NextBase = 0;
+
+    for (size_t i = 0; i < Count; i++) {
+        SSProgram *Program = Programs[i];
+
+        Splits[i] = Program -> Count;
+
+        for (size_t j = 0; j < Program -> Count; j++) {
+            if (SSIsFunctionLabel(&Program -> Instructions[j])) {
+                Splits[i] = j;
+
+                break;
+            }
+        }
+
+        Bases[i] = NextBase;
+        NextBase += Program -> NextLabel;
+    }
+
+    size_t Position = 0;
+
+    for (int Pass = 0; Pass < 2; Pass++) {
+        for (size_t i = 0; i < Count; i++) {
+            SSProgram *Program = Programs[i];
+
+            size_t Start = Pass == 0 ? 0 : Splits[i];
+            size_t End = Pass == 0 ? Splits[i] : Program -> Count;
+
+            for (size_t j = Start; j < End; j++) {
+                SSInstruction Instruction = Program -> Instructions[j];
+
+                SSShiftLabel(&Instruction.Destination, Bases[i]);
+                SSShiftLabel(&Instruction.Source1, Bases[i]);
+                SSShiftLabel(&Instruction.Source2, Bases[i]);
+
+                Instructions[Position++] = Instruction;
+            }
+        }
+    }
+
+    Merged -> Instructions = Instructions;
+    Merged -> Count = Position;
+    Merged -> Capacity = Capacity;
+    Merged -> NextLabel = NextBase;
+
+    for (size_t i = 0; i < Count; i++) {
+        free(Programs[i] -> Instructions);
+        free(Programs[i]);
+
+        Programs[i] = NULL;
+    }
+
+    free(Splits);
+    free(Bases);
+
+    return Merged;
+}
+
+SSProgram *LowerSS(TokenStream *Tokens, uint32_t FileID) {
     if (!Tokens || !Tokens -> Data || Tokens -> Count == 0)
         return NULL;
 
@@ -2001,8 +2113,10 @@ SSProgram *LowerSS(TokenStream *Tokens) {
 
     Tokens -> Cursor = 0;
 
-    TemporaryCounter = 0;
-    ErrorCount = 0;
+    Context -> TemporaryCounter = 0;
+    Context -> ErrorCount = 0;
+    Context -> FileID = 0;
+
     SymbolCount = 0;
 
     SkipTerminators(Context);
@@ -2055,6 +2169,8 @@ SSProgram *LowerSS(TokenStream *Tokens) {
 
     free(Functions.Instructions);
 
+    int ErrorCount = Context -> ErrorCount;
+
     SSContextDestroy(Context);
 
     free(Symbols);
@@ -2064,7 +2180,6 @@ SSProgram *LowerSS(TokenStream *Tokens) {
     SymbolCapacity = 0;
 
     if (ErrorCount > 0) {
-        SSDestroy(Program);
         free(Program);
 
         return NULL;

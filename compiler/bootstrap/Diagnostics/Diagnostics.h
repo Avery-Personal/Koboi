@@ -48,6 +48,8 @@
     } DiagnosticStage;
 
     typedef struct {
+        uint32_t FileID;
+
         uint32_t Line;
         uint32_t Column;
         uint32_t Length;
@@ -78,6 +80,8 @@
     } Diagnostic;
 
     typedef struct {
+        uint32_t FileID;
+
         const char *FileName;
 
         const char *Source;
@@ -85,6 +89,13 @@
 
         size_t *LineStarts;
         size_t LineCount;
+    } DiagnosticSource;
+
+    typedef struct {
+        DiagnosticSource *Sources;
+
+        size_t SourceCount;
+        size_t SourceCapacity;
 
         Diagnostic *Items;
 
@@ -107,9 +118,12 @@
     #define DIAGNOSTIC_NO_SPAN DiagnosticSpanMake(0, 0, 0)
 
     DiagnosticSpan DiagnosticSpanMake(uint32_t Line, uint32_t Column, uint32_t Length);
+    DiagnosticSpan DiagnosticSpanMakeForFile(uint32_t FileID, uint32_t Line, uint32_t Column, uint32_t Length);
 
     DiagnosticEngine *DiagnosticsCreate(const char *FileName, const char *Source, size_t SourceLength);
     void DiagnosticsDestroy(DiagnosticEngine *Engine);
+
+    int DiagnosticsRegisterSource(DiagnosticEngine *Engine, uint32_t FileID, const char *FileName, const char *Source, size_t SourceLength);
 
     void DiagnosticsSetColor(DiagnosticEngine *Engine, int Enabled);
     void DiagnosticsSetErrorLimit(DiagnosticEngine *Engine, uint32_t Limit);

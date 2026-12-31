@@ -3,10 +3,15 @@
 
     #include "KoboiC.h"
 
+    #define CLI_MAX_INPUTS 256
+
     typedef struct {
         const char *InputFile;
         const char *OutputFile;
         const char *CompilerName;
+
+        const char *InputFiles[CLI_MAX_INPUTS];
+        int InputCount;
 
         int EmitC;
         int Verbose;

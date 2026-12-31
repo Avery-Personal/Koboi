@@ -1,0 +1,23 @@
+fn CreateFile(Path: String) {
+    return __Koboi_FS_Create(Path)
+}
+
+fn OpenFile(Path : String) {
+    return __Koboi_FS_Open(Path)
+}
+
+fn ReadFile(Handle : int) {
+    return __Koboi_FS_Read(Handle)
+}
+
+fn WriteFile(Handle : int, Content : String) {
+    return __Koboi_FS_Write(Handle, Content)
+}
+
+fn CloseFile(Handle : int) {
+    return __Koboi_FS_Close(Handle)
+}
+
+fn DeleteFile(Path : String) {
+    return __Koboi_FS_Delete(Path)
+}

@@ -61,36 +61,103 @@ static char *FormatMessage(const char *Format, va_list Arguments) {
 }
 
 DiagnosticSpan DiagnosticSpanMake(uint32_t Line, uint32_t Column, uint32_t Length) {
-    DiagnosticSpan Span = { Line, Column, Length };
+    DiagnosticSpan Span = {
+        0,
+        Line,
+        Column,
+        Length
+    };
 
     return Span;
 }
 
-static void BuildLineIndex(DiagnosticEngine *Engine) {
-    if (!Engine -> Source)
-        return;
+DiagnosticSpan DiagnosticSpanMakeForFile(uint32_t FileID, uint32_t Line, uint32_t Column, uint32_t Length) {
+    DiagnosticSpan Span = {
+        FileID, 
+        Line,
+        Column,
+        Length
+    };
+
+    return Span;
+}
+
+static int BuildLineIndex(DiagnosticSource *Source) {
+    if (!Source || !Source -> Source)
+        return 0;
 
     size_t Lines = 1;
 
-    for (size_t i = 0; i < Engine -> SourceLength; i++) {
-        if (Engine -> Source[i] == '\n')
+    for (size_t i = 0; i < Source -> SourceLength; i++) {
+        if (Source -> Source[i] == '\n')
             Lines++;
     }
 
-    Engine -> LineStarts = malloc(sizeof(size_t) * Lines);
-    if (!Engine -> LineStarts)
-        return;
+    Source -> LineStarts = malloc(sizeof(size_t) * Lines);
+    if (!Source -> LineStarts)
+        return 0;
 
-    Engine -> LineStarts[0] = 0;
+    Source -> LineStarts[0] = 0;
 
     size_t Index = 1;
 
-    for (size_t i = 0; i < Engine -> SourceLength && Index < Lines; i++) {
-        if (Engine -> Source[i] == '\n')
-            Engine -> LineStarts[Index++] = i + 1;
+    for (size_t i = 0; i < Source -> SourceLength && Index < Lines; i++) {
+        if (Source -> Source[i] == '\n')
+            Source -> LineStarts[Index++] = i + 1;
     }
 
-    Engine -> LineCount = Lines;
+    Source -> LineCount = Lines;
+
+    return 1;
+}
+
+int DiagnosticsRegisterSource(DiagnosticEngine *Engine, uint32_t FileID, const char *FileName, const char *Source, size_t SourceLength) {
+    if (!Engine || !FileName || !Source)
+        return 0;
+
+    for (size_t i = 0; i < Engine -> SourceCount; i++) {
+        if (Engine -> Sources[i].FileID == FileID)
+            return 0;
+    }
+
+    if (Engine -> SourceCount >= Engine -> SourceCapacity) {
+        size_t NewCapacity = Engine -> SourceCapacity ? Engine -> SourceCapacity * 2 : 4;
+
+        DiagnosticSource *Grown = realloc(Engine -> Sources, sizeof(DiagnosticSource) * NewCapacity);
+        if (!Grown)
+            return 0;
+
+        Engine -> Sources = Grown;
+        Engine -> SourceCapacity = NewCapacity;
+    }
+
+    DiagnosticSource *Entry = &Engine -> Sources[Engine -> SourceCount];
+
+    memset(Entry, 0, sizeof(*Entry));
+
+    Entry -> FileID = FileID;
+    Entry -> FileName = FileName;
+    Entry -> Source = Source;
+    Entry -> SourceLength = SourceLength;
+
+    if (!BuildLineIndex(Entry))
+        return 0;
+
+    Engine -> SourceCount++;
+
+    return 1;
+}
+
+static DiagnosticSource *GetSource(DiagnosticEngine *Engine, uint32_t FileID) {
+    if (!Engine)
+        return NULL;
+
+    for (size_t i = 0; i < Engine -> SourceCount; i++) {
+        if (Engine -> Sources[i].FileID == FileID)
+            return &Engine -> Sources[i];
+    }
+
+    return NULL;
 }
 
 DiagnosticEngine *DiagnosticsCreate(const char *FileName, const char *Source, size_t SourceLength) {
@@ -98,15 +165,15 @@ DiagnosticEngine *DiagnosticsCreate(const char *FileName, const char *Source, si
     if (!Engine)
         return NULL;
 
-    Engine -> FileName = FileName ? FileName : "<input>";
-    Engine -> Source = Source;
-    Engine -> SourceLength = Source ? SourceLength : 0;
-
     Engine -> Stream = stderr;
     Engine -> ErrorLimit = 64;
     Engine -> UseColor = isatty(fileno(stderr)) && !getenv("NO_COLOR");
 
-    BuildLineIndex(Engine);
+    if (!DiagnosticsRegisterSource(Engine, 0, FileName ? FileName : "<input>", Source ? Source : "", Source ? SourceLength : 0)) {
+        DiagnosticsDestroy(Engine);
+
+        return NULL;
+    }
 
     return Engine;
 }
@@ -125,8 +192,11 @@ void DiagnosticsDestroy(DiagnosticEngine *Engine) {
         free(Entry -> Message);
     }
 
+    for (size_t i = 0; i < Engine -> SourceCount; i++)
+        free(Engine -> Sources[i].LineStarts);
+
+    free(Engine -> Sources);
     free(Engine -> Items);
-    free(Engine -> LineStarts);
     free(Engine);
 }
 
@@ -286,26 +356,27 @@ static int DigitCount(uint32_t Value) {
     return Digits;
 }
 
-static int GetLine(DiagnosticEngine *Engine, uint32_t Line, const char **Text, size_t *Length) {
-    if (Line == 0 || Line > Engine -> LineCount)
+static int GetLine(DiagnosticSource *Source, uint32_t Line, const char **Text, size_t *Length) {
+    if (!Source || Line == 0 || Line > Source -> LineCount)
         return 0;
 
-    size_t Start = Engine -> LineStarts[Line - 1];
-    size_t End = Line < Engine -> LineCount ? Engine -> LineStarts[Line] - 1 : Engine -> SourceLength;
-    if (End > Start && Engine -> Source[End - 1] == '\r')
+    size_t Start = Source -> LineStarts[Line - 1];
+    size_t End = Line < Source -> LineCount ? Source -> LineStarts[Line] - 1 : Source -> SourceLength;
+
+    if (End > Start && Source -> Source[End - 1] == '\r')
         End--;
 
-    *Text = Engine -> Source + Start;
+    *Text = Source -> Source + Start;
     *Length = End - Start;
 
     return 1;
 }
 
-static void PrintSnippet(DiagnosticEngine *Engine, DiagnosticSpan Span, int Width, const char *Color) {
+static void PrintSnippet(DiagnosticEngine *Engine, DiagnosticSource *Source, DiagnosticSpan Span, int Width, const char *Color) {
     const char *Text;
     size_t Length;
 
-    if (!GetLine(Engine, Span.Line, &Text, &Length))
+    if (!GetLine(Source, Span.Line, &Text, &Length))
         return;
 
     FILE *Out = Engine -> Stream;
@@ -346,6 +417,8 @@ static void PrintSnippet(DiagnosticEngine *Engine, DiagnosticSpan Span, int Widt
 static void RenderDiagnostic(DiagnosticEngine *Engine, const Diagnostic *Entry) {
     FILE *Out = Engine -> Stream;
 
+    DiagnosticSource *Source = GetSource(Engine, Entry -> Span.FileID);
+
     uint32_t MaxLine = Entry -> Span.Line;
 
     for (size_t i = 0; i < Entry -> NoteCount; i++) {
@@ -362,20 +435,32 @@ static void RenderDiagnostic(DiagnosticEngine *Engine, const Diagnostic *Entry) 
 
     fprintf(Out, "%s%s: %s%s\n", Paint(Engine, COLOR_RESET), Paint(Engine, COLOR_BOLD), Entry -> Message ? Entry -> Message : "(no message)", Paint(Engine, COLOR_RESET));
 
-    if (Entry -> Span.Line > 0)
-        fprintf(Out, "%s%*s-->%s %s:%u:%u\n", Paint(Engine, COLOR_GUTTER), Width, "", Paint(Engine, COLOR_RESET), Engine -> FileName, Entry -> Span.Line, Entry -> Span.Column ? Entry -> Span.Column : 1);
+    if (Source && Entry -> Span.Line > 0)
+        fprintf(Out, "%s%*s-->%s %s:%u:%u\n", Paint(Engine, COLOR_GUTTER), Width, "", Paint(Engine, COLOR_RESET), Source -> FileName, Entry -> Span.Line, Entry -> Span.Column ? Entry -> Span.Column : 1);
+    else if (Source)
+        fprintf(Out, "%s%*s-->%s %s\n", Paint(Engine, COLOR_GUTTER), Width, "", Paint(Engine, COLOR_RESET), Source -> FileName);
     else
-        fprintf(Out, "%s%*s-->%s %s\n", Paint(Engine, COLOR_GUTTER), Width, "", Paint(Engine, COLOR_RESET), Engine -> FileName);
+        fprintf(Out, "%s%*s-->%s <unknown source: %u>\n", Paint(Engine, COLOR_GUTTER), Width, "", Paint(Engine, COLOR_RESET), Entry -> Span.FileID);
 
-    PrintSnippet(Engine, Entry -> Span, Width, LevelColor(Entry -> Level));
+    if (Source)
+        PrintSnippet(Engine, Source, Entry -> Span, Width, LevelColor(Entry -> Level));
 
     for (size_t i = 0; i < Entry -> NoteCount; i++) {
         const DiagnosticNote *Note = &Entry -> Notes[i];
 
         fprintf(Out, "%*s %s=%s %s%s%s: %s\n", Width, "", Paint(Engine, COLOR_GUTTER), Paint(Engine, COLOR_RESET), Paint(Engine, LevelColor(Note -> Level)), LevelName(Note -> Level), Paint(Engine, COLOR_RESET), Note -> Message);
 
-        if (Note -> Span.Line > 0)
-            PrintSnippet(Engine, Note -> Span, Width, LevelColor(Note -> Level));
+        DiagnosticSource *NoteSource = GetSource(Engine, Note -> Span.FileID);
+
+        if (NoteSource && Note -> Span.Line > 0) {
+            fprintf(Out, "%s%*s-->%s %s:%u:%u\n", Paint(Engine, COLOR_GUTTER), Width, "", Paint(Engine, COLOR_RESET), NoteSource -> FileName, Note -> Span.Line, Note -> Span.Column ? Note -> Span.Column : 1);
+
+            PrintSnippet(Engine, NoteSource, Note -> Span, Width, LevelColor(Note -> Level));
+        } else if (NoteSource) {
+            fprintf(Out, "%s%*s-->%s %s\n", Paint(Engine, COLOR_GUTTER), Width, "", Paint(Engine, COLOR_RESET), NoteSource -> FileName);
+        } else {
+            fprintf(Out, "%s%*s-->%s <unknown source: %u>\n", Paint(Engine, COLOR_GUTTER), Width, "", Paint(Engine, COLOR_RESET), Note -> Span.FileID);
+        }
     }
 
     fputc('\n', Out);

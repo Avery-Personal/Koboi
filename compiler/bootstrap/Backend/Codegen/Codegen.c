@@ -1,3 +1,7 @@
+#ifndef _WIN32
+    #define _XOPEN_SOURCE 700
+#endif
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -9,6 +13,9 @@
 
 #include "Codegen.h"
 #include "../../Common/KoboiBuiltins.h"
+#include "../../Common/KoboiRuntime.h"
+
+#define KOBOI_RUNTIME_DIRECTORY "../../Runtime/"
 
 typedef struct {
     SSSlice *Items;
@@ -34,11 +41,28 @@ typedef struct {
     size_t ArgumentCapacity;
 } CodegenFunction;
 
+typedef struct {
+    const char *Header;
+} KoboiDependencyInfo;
+
+static const KoboiDependencyInfo KOBOI_DEPENDENCY_TABLE[] = {
+    [KOBOI_DEPENDENCY_FILESYSTEM] = {"fs/KoboiFileSystem.h"},
+};
+
 void CodegenSetDiagnostics(CodegenContext *Context, DiagnosticEngine *Diagnostics) {
     if (!Context)
         return;
 
     Context -> Diagnostics = Diagnostics;
+}
+
+void CodegenSetFiles(CodegenContext *Context, DiagnosticEngine *const *Diagnostics, const char *const *Names, size_t Count) {
+    if (!Context)
+        return;
+
+    Context -> FileDiagnostics = Diagnostics;
+    Context -> FileNames = Names;
+    Context -> FileCount = Count;
 }
 
 const char *CodegenRuntimeHeaderPath() {
@@ -68,6 +92,25 @@ const char *CodegenRuntimeHeaderPath() {
     return Path;
 }
 
+static DiagnosticEngine *CodegenEngine(const CodegenContext *Context) {
+    if (Context -> FileDiagnostics && Context -> CurrentFile < Context -> FileCount && Context -> FileDiagnostics[Context -> CurrentFile])
+        return Context -> FileDiagnostics[Context -> CurrentFile];
+
+    return Context -> Diagnostics;
+}
+
+static void CodegenSetPosition(CodegenContext *Context, const SSInstruction *Instruction) {
+    Context -> CurrentSpan = DiagnosticSpanMake(Instruction -> Line, Instruction -> Column, 1);
+    Context -> CurrentFile = Instruction -> FileID;
+}
+
+static const char *CodegenFileName(const CodegenContext *Context, uint32_t FileID) {
+    if (Context -> FileNames && FileID < Context -> FileCount && Context -> FileNames[FileID])
+        return Context -> FileNames[FileID];
+
+    return NULL;
+}
+
 static void CodegenSetErrorCode(CodegenContext *Context, const char *Code, DiagnosticSpan Span, const char *Format, ...) {
     if (!Context)
         return;
@@ -82,8 +125,9 @@ static void CodegenSetErrorCode(CodegenContext *Context, const char *Code, Diagn
 
     va_end(Arguments);
 
-    if (Context -> Diagnostics) {
-        DiagnosticError(Context -> Diagnostics, DIAG_STAGE_CODEGEN, Code, Span, "%s", Context -> LastError);
+    DiagnosticEngine *Engine = CodegenEngine(Context);
+    if (Engine) {
+        DiagnosticError(Engine, DIAG_STAGE_CODEGEN, Code, Span, "%s", Context -> LastError);
     } else {
         fprintf(stderr, "koboi codegen: %s\n", Context -> LastError);
     }
@@ -103,8 +147,9 @@ static void CodegenSetError(CodegenContext *Context, const char *Format, ...) {
 
     va_end(Arguments);
 
-    if (Context -> Diagnostics) {
-        DiagnosticError(Context -> Diagnostics, DIAG_STAGE_CODEGEN, DIAGNOSTIC_CODEGEN_FAILURE, Context -> CurrentSpan, "%s", Context -> LastError);
+    DiagnosticEngine *Engine = CodegenEngine(Context);
+    if (Engine) {
+        DiagnosticError(Engine, DIAG_STAGE_CODEGEN, DIAGNOSTIC_CODEGEN_FAILURE, Context -> CurrentSpan, "%s", Context -> LastError);
     } else {
         fprintf(stderr, "koboi codegen: %s\n", Context -> LastError);
     }
@@ -125,6 +170,92 @@ static int CodegenWrite(CodegenContext *Context, const char *Format, ...) {
         CodegenSetErrorCode(Context, DIAGNOSTIC_CODEGEN_OUTPUT, Context -> CurrentSpan, "failed writing generated C output: %s", errno ? strerror(errno) : "stream write error");
         
         return 0;
+    }
+
+    return 1;
+}
+
+static int CodegenResolveRuntime(const char *Header, char *Out, size_t Size) {
+    char Joined[4096];
+    int Length;
+
+    const char *Root = getenv("KOBOI_RUNTIME");
+    if (Root && *Root) {
+        Length = snprintf(Joined, sizeof(Joined), "%s/%s", Root, Header);
+    } else {
+        const char *Source = __FILE__;
+        const char *Slash = strrchr(Source, '/');
+
+        #ifdef _WIN32
+            const char *Backslash = strrchr(Source, '\\');
+            if (!Slash || (Backslash && Backslash > Slash))
+                Slash = Backslash;
+        #endif
+
+        int Directory = Slash ? (int) (Slash - Source + 1) : 0;
+        
+        Length = snprintf(Joined, sizeof(Joined), "%.*s" KOBOI_RUNTIME_DIRECTORY "%s", Directory, Source, Header);
+    }
+
+    if (Length < 0 || (size_t) Length >= sizeof(Joined))
+        return 0;
+
+    #ifdef _WIN32
+        if (!_fullpath(Out, Joined, Size))
+            return 0;
+
+        for (char *Character = Out; *Character; ++Character) {
+            if (*Character == '\\')
+                *Character = '/';
+        }
+    #else
+        char *Full = realpath(Joined, NULL);
+        if (!Full)
+            return 0;
+
+        int Written = snprintf(Out, Size, "%s", Full);
+        free(Full);
+
+        if (Written < 0 || (size_t) Written >= Size)
+            return 0;
+    #endif
+
+    FILE *File = fopen(Out, "rb");
+    if (!File)
+        return 0;
+
+    fclose(File);
+
+    return 1;
+}
+
+static int CodegenWriteDependencies(CodegenContext *Context, const KoboiDependencySet *Dependencies) {
+    for (size_t i = 1; i < KOBOI_DEPENDENCY_COUNT; ++i) {
+        if (!KoboiHasDependency(Dependencies, (KoboiRuntimeDependency) i))
+            continue;
+
+        if (i >= sizeof(KOBOI_DEPENDENCY_TABLE) / sizeof(KOBOI_DEPENDENCY_TABLE[0])) {
+            CodegenSetError(Context, "invalid runtime dependency %zu", i);
+
+            return 0;
+        }
+
+        const KoboiDependencyInfo *Dependency = &KOBOI_DEPENDENCY_TABLE[i];
+        if (!Dependency -> Header) {
+            CodegenSetError(Context, "runtime dependency %zu has no registered header", i);
+            
+            return 0;
+        }
+
+        char Path[4096];
+        if (!CodegenResolveRuntime(Dependency -> Header, Path, sizeof(Path))) {
+            CodegenSetError(Context, "cannot find runtime library '%s' (set KOBOI_RUNTIME to the Runtime directory)", Dependency -> Header);
+
+            return 0;
+        }
+
+        if (!CodegenWrite(Context, "#include \"%s\"\n", Path))
+            return 0;
     }
 
     return 1;
@@ -234,10 +365,39 @@ static int CodegenCollectStorage(CodegenContext *Context, SSProgram *Program, si
     for (size_t i = Start; i < End; ++i) {
         SSInstruction *Instruction = &Program -> Instructions[i];
 
-        Context -> CurrentSpan = DiagnosticSpanMake(Instruction -> Line, Instruction -> Column, 1);
+        CodegenSetPosition(Context, Instruction);
 
         if (!CodegenCollectOperand(Context, Variables, Registers, Instruction -> Destination) || !CodegenCollectOperand(Context, Variables, Registers, Instruction -> Source1) || !CodegenCollectOperand(Context, Variables, Registers, Instruction -> Source2))
             return 0;
+    }
+
+    return 1;
+}
+
+static int CodegenCollectDependencies(CodegenContext *Context, SSProgram *Program, KoboiDependencySet *Dependencies) {
+    if (!Context || !Program || !Dependencies)
+        return 0;
+
+    for (size_t i = 0; i < Program -> Count; ++i) {
+        SSInstruction *Instruction = &Program -> Instructions[i];
+
+        CodegenSetPosition(Context, Instruction);
+
+        if (Instruction -> Op != SS_OP_SYS)
+            continue;
+
+        if (Instruction -> Source1.Type != SS_OPERAND_SYMBOL) {
+            CodegenSetError(Context, "SYS instruction requires a valid system function symbol");
+
+            return 0;
+        }
+
+        const KoboiRuntime *Runtime = KoboiFindRuntime(Instruction -> Source1.Symbol.Start, Instruction -> Source1.Symbol.Length);
+
+        if (!Runtime)
+            continue;
+
+        KoboiAddDependency(Dependencies, Runtime -> Dependency);
     }
 
     return 1;
@@ -536,6 +696,20 @@ static int CodegenEmitBinary(CodegenContext *Context, SSInstruction *Instruction
     return 1;
 }
 
+static int CodegenWriteLineDirective(CodegenContext *Context, const SSInstruction *Instruction) {
+    const char *Name = CodegenFileName(Context, Instruction -> FileID);
+    if (!Name)
+        Name = "Koboi";
+
+    if (!CodegenWrite(Context, "#line %" PRIu32 " ", Instruction -> Line))
+        return 0;
+
+    if (!CodegenWriteCString(Context, Name, strlen(Name)))
+        return 0;
+
+    return CodegenWrite(Context, "\n");
+}
+
 static int CodegenIsFunctionLabel(const SSInstruction *Instruction) {
     return Instruction && Instruction -> Op == SS_OP_LABEL && Instruction -> Destination.Type == SS_OPERAND_SYMBOL;
 }
@@ -543,6 +717,7 @@ static int CodegenIsFunctionLabel(const SSInstruction *Instruction) {
 static int CodegenReadIndex(CodegenContext *Context, SSOperand Operand, size_t *Value, const char *Description) {
     if (Operand.Type != SS_OPERAND_CONSTANT || Operand.Constant.Kind != CONST_INT || Operand.Constant.Int < 0 || (uint64_t) Operand.Constant.Int > (uint64_t) SIZE_MAX) {
         CodegenSetError(Context, "%s must be a non-negative integer constant", Description);
+
         return 0;
     }
 
@@ -560,6 +735,8 @@ static int CodegenMeasureRange(CodegenContext *Context, SSProgram *Program, size
         size_t Index = 0;
 
         if (Instruction -> Op == SS_OP_PARAM) {
+            CodegenSetPosition(Context, Instruction);
+
             if (!CodegenReadIndex(Context, Instruction -> Source1, &Index, "parameter index"))
                 return 0;
             
@@ -572,6 +749,8 @@ static int CodegenMeasureRange(CodegenContext *Context, SSProgram *Program, size
             if (Index + 1 > *ParameterCount)
                 *ParameterCount = Index + 1;
         } else if (Instruction -> Op == SS_OP_ARG) {
+            CodegenSetPosition(Context, Instruction);
+
             if (!CodegenReadIndex(Context, Instruction -> Source1, &Index, "argument index"))
                 return 0;
             
@@ -731,6 +910,47 @@ static int CodegenEmitBuiltin(CodegenContext *Context, SSInstruction *Instructio
     return CodegenWrite(Context, "}\n");
 }
 
+static int CodegenEmitRuntime(CodegenContext *Context, SSInstruction *Instruction, size_t ArgumentCapacity) {
+    size_t ArgumentCount = 0;
+    if (!CodegenReadIndex(Context, Instruction -> Source2, &ArgumentCount, "runtime argument count"))
+        return 0;
+
+    if (ArgumentCount > ArgumentCapacity) {
+        CodegenSetError(Context, "runtime call requests more arguments than its argument buffer contains");
+        
+        return 0;
+    }
+
+    if (Instruction -> Source1.Type != SS_OPERAND_SYMBOL) {
+        CodegenSetError(Context, "SYS instruction requires a built-in function symbol");
+        
+        return 0;
+    }
+
+    const KoboiRuntime *Runtime = KoboiFindRuntime(Instruction -> Source1.Symbol.Start, Instruction -> Source1.Symbol.Length);
+    if (!Runtime) {
+        CodegenSetError(Context, "unknown built-in function '%.*s'", (int) Instruction -> Source1.Symbol.Length, Instruction -> Source1.Symbol.Start);
+        
+        return 0;
+    }
+
+    if (!KoboiRuntimeAcceptsArgumentCount(Runtime, ArgumentCount)) {
+        CodegenSetError(Context, "Runtime function '%s' called with an invalid number of arguments", Runtime -> Name);
+        
+        return 0;
+    }
+
+    if (!CodegenWrite(Context, "{ KValue __k_call_result = %s(__k_call_args, %zu);\n    KAssign(", Runtime -> RuntimeFunction, ArgumentCount) || !CodegenWriteAddress(Context, Instruction -> Destination) || !CodegenWrite(Context, ", __k_call_result);\n    KRelease(&__k_call_result);\n"))
+        return 0;
+
+    for (size_t i = 0; i < ArgumentCount; ++i) {
+        if (!CodegenWrite(Context, "    KRelease(&__k_call_args[%zu]);\n", i))
+            return 0;
+    }
+
+    return CodegenWrite(Context, "}\n");
+}
+
 static int CodegenEmitInstruction(CodegenContext *Context, SSInstruction *Instruction, size_t Index, int InFunction, size_t ParameterCount, size_t ArgumentCapacity) {
     if (Context -> Configuration.EmitComments) {
         if (!CodegenWrite(Context, "    /* SS[%zu]: %s */\n", Index, CodegenOpcodeName(Instruction -> Op)))
@@ -738,7 +958,7 @@ static int CodegenEmitInstruction(CodegenContext *Context, SSInstruction *Instru
     }
 
     if (Context -> Configuration.EmitLineDirectives && Instruction -> Line > 0) {
-        if (!CodegenWrite(Context, "#line %" PRIu32 " \"Koboi\"\n", Instruction -> Line))
+        if (!CodegenWriteLineDirective(Context, Instruction))
             return 0;
     }
 
@@ -874,7 +1094,20 @@ static int CodegenEmitInstruction(CodegenContext *Context, SSInstruction *Instru
         case SS_OP_CALL: return CodegenEmitCall(Context, Instruction, ArgumentCapacity);
         case SS_OP_PARAM: return CodegenEmitParameter(Context, Instruction, InFunction, ParameterCount);
         case SS_OP_ARG: return CodegenEmitArgument(Context, Instruction, ArgumentCapacity);
-        case SS_OP_SYS: return CodegenEmitBuiltin(Context, Instruction, ArgumentCapacity);
+        case SS_OP_SYS: {
+            if (Instruction -> Source1.Type != SS_OPERAND_SYMBOL) {
+                CodegenSetError(Context, "SYS instruction requires a valid system function symbol");
+
+                return 0;
+            }
+
+            const KoboiRuntime *Runtime = KoboiFindRuntime(Instruction -> Source1.Symbol.Start, Instruction -> Source1.Symbol.Length);
+
+            if (Runtime)
+                return CodegenEmitRuntime(Context, Instruction, ArgumentCapacity);
+
+            return CodegenEmitBuiltin(Context, Instruction, ArgumentCapacity);
+        }
 
         case SS_OP_CALL_INDIRECT:
             CodegenSetErrorCode(Context, DIAGNOSTIC_CODEGEN_UNSUPPORTED, Context -> CurrentSpan, "SS[%zu] uses %s, which needs function/call ABI support not present in this backend version", Index, CodegenOpcodeName(Instruction -> Op));
@@ -944,6 +1177,7 @@ static int CodegenBuildFunctionList(CodegenContext *Context, SSProgram *Program,
             Functions[*OutFunctionCount - 1].End = i;
 
         if (!Instruction -> Destination.Symbol.Start || Instruction -> Destination.Symbol.Length == 0) {
+            CodegenSetPosition(Context, Instruction);
             CodegenSetError(Context, "function label has an empty symbol name");
             
             free(Functions);
@@ -983,13 +1217,26 @@ static CodegenFunction *CodegenFindFunction(CodegenFunction *Functions, size_t F
 }
 
 static int CodegenValidateFunctions(CodegenContext *Context, SSProgram *Program, size_t MainEnd, CodegenFunction *Functions, size_t FunctionCount) {
+    int Valid = 1;
+
     for (size_t i = 0; i < FunctionCount; ++i) {
         for (size_t j = i + 1; j < FunctionCount; ++j) {
-            if (Functions[i].Name.Length == Functions[j].Name.Length && memcmp(Functions[i].Name.Start, Functions[j].Name.Start, Functions[i].Name.Length) == 0) {
+            if (Functions[i].Name.Length != Functions[j].Name.Length || memcmp(Functions[i].Name.Start, Functions[j].Name.Start, Functions[i].Name.Length) != 0)
+                continue;
+
+            SSInstruction *First = &Program -> Instructions[Functions[i].LabelIndex];
+            SSInstruction *Later = &Program -> Instructions[Functions[j].LabelIndex];
+
+            const char *FirstFile = CodegenFileName(Context, First -> FileID);
+
+            CodegenSetPosition(Context, Later);
+
+            if (FirstFile)
+                CodegenSetError(Context, "function '%.*s' is already defined in '%s' (line %u)", (int) Functions[i].Name.Length, Functions[i].Name.Start, FirstFile, First -> Line);
+            else
                 CodegenSetError(Context, "duplicate function definition '%.*s'", (int) Functions[i].Name.Length, Functions[i].Name.Start);
                 
-                return 0;
-            }
+            Valid = 0;
         }
     }
 
@@ -998,33 +1245,42 @@ static int CodegenValidateFunctions(CodegenContext *Context, SSProgram *Program,
         if (Instruction -> Op != SS_OP_CALL)
             continue;
 
+        CodegenSetPosition(Context, Instruction);
+
         if (Instruction -> Source1.Type != SS_OPERAND_SYMBOL) {
             CodegenSetError(Context, "CALL instruction does not reference a named function");
             
-            return 0;
+            Valid = 0;
+
+            continue;
         }
 
         CodegenFunction *Function = CodegenFindFunction(Functions, FunctionCount, Instruction -> Source1.Symbol);
         if (!Function) {
             CodegenSetError(Context, "call to undefined function '%.*s'", (int) Instruction -> Source1.Symbol.Length, Instruction -> Source1.Symbol.Start);
             
-            return 0;
+            Valid = 0;
+
+            continue;
         }
 
         size_t ArgumentCount = 0;
-        if (!CodegenReadIndex(Context, Instruction -> Source2, &ArgumentCount, "call argument count"))
-            return 0;
+        if (!CodegenReadIndex(Context, Instruction -> Source2, &ArgumentCount, "call argument count")) {
+            Valid = 0;
+
+            continue;
+        }
 
         if (ArgumentCount != Function -> ParameterCount) {
             CodegenSetError(Context, "function '%.*s' expects %zu arguments, but call supplies %zu", (int) Function -> Name.Length, Function -> Name.Start, Function -> ParameterCount, ArgumentCount);
             
-            return 0;
+            Valid = 0;
         }
     }
 
     (void) MainEnd;
 
-    return 1;
+    return Valid;
 }
 
 static int CodegenEmitFunction(CodegenContext *Context, SSProgram *Program, CodegenFunction *Function) {
@@ -1046,7 +1302,7 @@ static int CodegenEmitFunction(CodegenContext *Context, SSProgram *Program, Code
     for (size_t i = Function -> Start; i < Function -> End; ++i) {
         SSInstruction *Instruction = &Program -> Instructions[i];
         
-        Context -> CurrentSpan = DiagnosticSpanMake(Instruction -> Line, Instruction -> Column, 1);
+        CodegenSetPosition(Context, Instruction);
 
         if (!CodegenWrite(Context, "    ") || !CodegenEmitInstruction(Context, Instruction, i, 1, Function -> ParameterCount, Function -> ArgumentCapacity))
             goto Failure;
@@ -1090,6 +1346,7 @@ int CodegenGenerate(CodegenContext *Context, SSProgram *Program) {
     Context -> ErrorCount = 0;
     Context -> WarningCount = 0;
     Context -> Failed = 0;
+    Context -> CurrentFile = 0;
     Context -> LastError[0] = '\0';
 
     if (!Context -> Output) {
@@ -1114,6 +1371,8 @@ int CodegenGenerate(CodegenContext *Context, SSProgram *Program) {
     CodegenVariableList Variables = {0};
     CodegenRegisterList Registers = {0};
 
+    KoboiDependencySet Dependencies = {0};
+
     if (!CodegenBuildFunctionList(Context, Program, &Functions, &FunctionCount, &MainEnd))
         goto Failure;
 
@@ -1124,6 +1383,9 @@ int CodegenGenerate(CodegenContext *Context, SSProgram *Program) {
         goto Failure;
 
     if (!CodegenValidateFunctions(Context, Program, MainEnd, Functions, FunctionCount))
+        goto Failure;
+
+    if (!CodegenCollectDependencies(Context, Program, &Dependencies))
         goto Failure;
 
     if (!CodegenWrite(Context, "/* Generated by Koboi C Codegen. Do not edit. */\n") || !CodegenWrite(Context, "#include <stdint.h>\n#include <stddef.h>\n#include <math.h>\n"))
@@ -1144,6 +1406,9 @@ int CodegenGenerate(CodegenContext *Context, SSProgram *Program) {
         if (!CodegenWrite(Context, "#include \"CodegenRuntime.h\"\n"))
             goto Failure;
     }
+
+    if (!CodegenWriteDependencies(Context, &Dependencies))
+        goto Failure;
     
     for (size_t i = 0; i < FunctionCount; ++i) {
         if (!CodegenWrite(Context, "static KValue ") || !CodegenWriteFunctionName(Context, Functions[i].Name) || !CodegenWrite(Context, "(const KValue *__k_args, size_t __k_arg_count);\n"))
@@ -1167,7 +1432,7 @@ int CodegenGenerate(CodegenContext *Context, SSProgram *Program) {
     for (size_t i = 0; i < MainEnd; ++i) {
         SSInstruction *Instruction = &Program -> Instructions[i];
 
-        Context -> CurrentSpan = DiagnosticSpanMake(Instruction -> Line, Instruction -> Column, 1);
+        CodegenSetPosition(Context, Instruction);
 
         if (!CodegenWrite(Context, "    ") || !CodegenEmitInstruction(Context, Instruction, i, 0, 0, MainArgumentCapacity))
             goto Failure;
@@ -1181,6 +1446,7 @@ int CodegenGenerate(CodegenContext *Context, SSProgram *Program) {
     CodegenFunction *Entry = CodegenFindFunction(Functions, FunctionCount, EntryName);
     if (Entry) {
         if (Entry -> ParameterCount != 0) {
+            CodegenSetPosition(Context, &Program -> Instructions[Entry -> LabelIndex]);
             CodegenSetError(Context, "entry function 'main' must not have parameters");
 
             goto Failure;

@@ -394,6 +394,7 @@ Token LexerNextToken(Lexer *_Lexer) {
         size_t Start = _Lexer -> Cursor - 1;
 
         int IsFloat = 0;
+        int InvalidExponent = 0;
 
         if (Character == '0') {
             char Next = LexerPeek(_Lexer);
@@ -401,13 +402,13 @@ Token LexerNextToken(Lexer *_Lexer) {
             if (Next == 'x') {
                 LexerNext(_Lexer);
 
-                size_t Start = _Lexer -> Cursor;
+                size_t HexStart = _Lexer -> Cursor;
 
                 while (IsDigit(LexerPeek(_Lexer)))
                     LexerNext(_Lexer);
 
                 _Token.Type = TOKEN_INT_LITERAL;
-                _Token.Literal.Int = strtoul(_Lexer -> Source + Start, NULL, 16);
+                _Token.Literal.Int = strtoul(_Lexer -> Source + HexStart, NULL, 16);
 
                 return _Token;
             }
@@ -425,10 +426,30 @@ Token LexerNextToken(Lexer *_Lexer) {
                 LexerNext(_Lexer);
         }
 
-        _Token.Start  = _Lexer -> Source + Start;
+        if (LexerPeek(_Lexer) == 'e' || LexerPeek(_Lexer) == 'E') {
+            IsFloat = 1;
+
+            LexerNext(_Lexer);
+
+            if (LexerPeek(_Lexer) == '+' || LexerPeek(_Lexer) == '-')
+                LexerNext(_Lexer);
+
+            if (!IsDigit(LexerPeek(_Lexer))) {
+                InvalidExponent = 1;
+            } else {
+                while (IsDigit(LexerPeek(_Lexer)))
+                    LexerNext(_Lexer);
+            }
+        }
+
+        _Token.Start = _Lexer -> Source + Start;
         _Token.Length = _Lexer -> Cursor - Start;
 
-        if (IsFloat) {
+        if (InvalidExponent) {
+            _Token.Type = TOKEN_ERROR;
+
+            LexerDiagnose(_Lexer, DIAG_ERROR, DIAGNOSTIC_LEXER_INVALID_NUMBER,LexerSpan(_Lexer, _Token.Line, _Token.Column, Start), "invalid exponent in numeric literal", "exponents must contain at least one digit after the optional sign");
+        } else if (IsFloat) {
             _Token.Type = TOKEN_FLOAT_LITERAL;
             _Token.Literal.Float = strtod(_Token.Start, NULL);
         } else {

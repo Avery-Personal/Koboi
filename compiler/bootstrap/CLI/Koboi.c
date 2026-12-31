@@ -18,6 +18,20 @@
     #define KOBOI_VERSION "0.x"
 #endif
 
+typedef struct {
+    const char *Path;
+
+    uint32_t FileID;
+
+    char *Source;
+    size_t SourceLength;
+
+    Lexer Lexer;
+    TokenStream Tokens;
+
+    SSProgram *Program;
+} SourceFile;
+
 char *ReadFile(const char *Path) {
     FILE *File = fopen(Path, "rb");
     if (!File)
@@ -103,67 +117,15 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    char *Source = ReadFile(FileName);
-    if (!Source) {
-        printf("Failed to read file: %s\n", FileName);
-
-        free(__C_OUTPUT_FILE__);
-        free(__EXECUTABLE_FILE__);
-        
-        return 1;
-    }
-    
-    DiagnosticEngine *__DIAGNOSTICS__ = DiagnosticsCreate(FileName, Source, strlen(Source));
-
-    Lexer __LEXER__ = LexerCreate(Source);
-
-    __LEXER__.Diagnostics = __DIAGNOSTICS__;
-    __LEXER__.CurrentFile = FileName;
-
-    TokenStream __TOKENS__ = Tokenize(&__LEXER__);
-
-    if (FlushCheck(__DIAGNOSTICS__, 2, __TOKENS__.Data, Source))
-        return 1;
-
-    SSProgram *__SYNTAX_TAPES__ = LowerSS(&__TOKENS__);
-
-    if (FlushCheck(__DIAGNOSTICS__, 1, Source))
-        return 1;
-
-    if (!__SYNTAX_TAPES__) {
-        free(Source);
-
-        return 1;
-    }
-
-    SSSSContext *__SYNTAX_TAPES_SEMANTICS_SYSTEM__ = CreateContext();
-    if (!__SYNTAX_TAPES_SEMANTICS_SYSTEM__) {
-        SSDestroy(__SYNTAX_TAPES__);
-
-        free(__SYNTAX_TAPES__);
-        free(Source);
-
-        return 1;
-    }
-
-    __SYNTAX_TAPES_SEMANTICS_SYSTEM__ -> Diagnostics = __DIAGNOSTICS__;
-
-    int __SSSS_ERROR__ = AnalyzeProgram(__SYNTAX_TAPES_SEMANTICS_SYSTEM__, __SYNTAX_TAPES__);
-
-    if (FlushCheck(__DIAGNOSTICS__, 1, Source))
-        return 1;
-
-    if (!__SSSS_ERROR__) {
-        DestroyContext(__SYNTAX_TAPES_SEMANTICS_SYSTEM__);
-        SSDestroy(__SYNTAX_TAPES__);
-
-        free(__SYNTAX_TAPES__);
-        free(Source);
-
-        return 1;
-    }
-
     int __FAILED__ = 0;
+
+    SourceFile *__FILES__ = calloc((size_t) __CLI__.InputCount, sizeof(SourceFile));
+    SSProgram **__SS_PROGRAMS__ = calloc((size_t) __CLI__.InputCount, sizeof(SSProgram *));
+
+    DiagnosticEngine *__DIAGNOSTICS__ = NULL;
+
+    SSProgram *__SYNTAX_TAPES__ = NULL;
+    SSSSContext *__SYNTAX_TAPES_SEMANTICS_SYSTEM__ = NULL;
 
     char *__GENERATED_C_FILE__ = NULL;
     char *__GENERATED_C_DIRECTORY__ = NULL;
@@ -175,6 +137,126 @@ int main(int argc, char **argv) {
     Directory __BUILD__ = {0};
 
     __BUILD__.Keep = __CLI__.KeepTemp;
+
+    if (!__FILES__ || !__SS_PROGRAMS__) {
+        fprintf(stderr, "Koboi: failed to allocate source file table");
+
+        __FAILED__ = 1;
+
+        goto Cleanup;
+    }
+
+    for (int i = 0; i < __CLI__.InputCount; i++) {
+        SourceFile *File = &__FILES__[i];
+
+        File -> Path = __CLI__.InputFiles[i];
+        File -> FileID = (uint32_t) i;
+
+        File -> Source = ReadFile(File -> Path);
+        if (!File -> Source) {
+            fprintf(stderr, "Koboi: failed to read file '%s': %s\n", File -> Path, strerror(errno));
+
+            __FAILED__ = 1;
+
+            goto Cleanup;
+        }
+
+        File -> SourceLength = strlen(File -> Source);
+    }
+
+    __DIAGNOSTICS__ = DiagnosticsCreate(__FILES__[0].Path, __FILES__[0].Source, __FILES__[0].SourceLength);
+    if (!__DIAGNOSTICS__) {
+        fprintf(stderr, "Koboi: failed to initialize diagnostics");
+
+        __FAILED__ = 1;
+
+        goto Cleanup;
+    }
+
+    for (int i = 1; i < __CLI__.InputCount; i++) {
+        SourceFile *File = &__FILES__[i];
+
+        if (!DiagnosticsRegisterSource(__DIAGNOSTICS__, File -> FileID, File -> Path, File -> Source, File -> SourceLength)) {
+            fprintf(stderr, "Koboi: failed to register source file '%s'\n", File -> Path);
+
+            __FAILED__ = 1;
+
+            goto Cleanup;
+        }
+    }
+
+    for (int i = 0; i < __CLI__.InputCount; i++) {
+        SourceFile *File = &__FILES__[i];
+
+        File -> Lexer = LexerCreate(File -> Source);
+        File -> Lexer.Diagnostics = __DIAGNOSTICS__;
+        File -> Lexer.CurrentFile = (char *) File -> Path;
+        File -> Tokens = Tokenize(&File -> Lexer);
+
+        if (FlushCheck(__DIAGNOSTICS__, 2, File -> Tokens.Data, File -> Source)) {
+            __FAILED__ = 1;
+
+            goto Cleanup;
+        }
+
+        File -> Program = LowerSS(&File -> Tokens, File -> FileID);
+
+        if (FlushCheck(__DIAGNOSTICS__, 1, File -> Source)) {
+            __FAILED__ = 1;
+
+            goto Cleanup;
+        }
+
+        if (!File -> Program) {
+            __FAILED__ = 1;
+
+            goto Cleanup;
+        }
+
+        __SS_PROGRAMS__[i] = File -> Program;
+    }
+
+    __SYNTAX_TAPES__ = SSMerge(__SS_PROGRAMS__, (size_t) __CLI__.InputCount);
+    if (!__SYNTAX_TAPES__) {
+        __FAILED__ = 1;
+
+        goto Cleanup;
+    }
+
+    if (__CLI__.InputCount > 1) {
+        for (int i = 0; i < __CLI__.InputCount; i++)
+            __FILES__[i].Program = NULL;
+    }
+
+    if (__CLI__.InputCount == 1)
+        __FILES__[0].Program = NULL;
+
+    for (int i = 0; i < __CLI__.InputCount; i++) {
+        __FILES__[i].Program = NULL;
+        __SS_PROGRAMS__[i] = NULL;
+    }
+    
+    __SYNTAX_TAPES_SEMANTICS_SYSTEM__ = CreateContext();
+    if (!__SYNTAX_TAPES_SEMANTICS_SYSTEM__) {
+        __FAILED__ = 1;
+
+        goto Cleanup;
+    }
+
+    __SYNTAX_TAPES_SEMANTICS_SYSTEM__ -> Diagnostics = __DIAGNOSTICS__;
+
+    int __SSSS_ERROR__ = AnalyzeProgram(__SYNTAX_TAPES_SEMANTICS_SYSTEM__, __SYNTAX_TAPES__);
+
+    if (FlushCheck(__DIAGNOSTICS__, 1, __FILES__[0].Source)) {
+        __FAILED__ = 1;
+        goto Cleanup;
+    }
+
+    if (!__SSSS_ERROR__) {
+        __FAILED__ = 1;
+
+        goto Cleanup;
+    }
 
     if (__CLI__.EmitC) {
         __GENERATED_C_FILE__ = strdup(__C_OUTPUT_FILE__);
@@ -242,8 +324,11 @@ int main(int argc, char **argv) {
         }
     }
 
-    if (__OUTPUT_STREAM__)
+    if (__OUTPUT_STREAM__) {
         fclose(__OUTPUT_STREAM__);
+
+        __OUTPUT_STREAM__ = NULL;
+    }
 
     DiagnosticsFlush(__DIAGNOSTICS__);
 
@@ -253,41 +338,65 @@ int main(int argc, char **argv) {
     if (__FAILED__)
         DiagnosticsPrintSummary(__DIAGNOSTICS__);
 
-    DiagnosticsDestroy(__DIAGNOSTICS__);
-    DestroyContext(__SYNTAX_TAPES_SEMANTICS_SYSTEM__);
-    SSDestroy(__SYNTAX_TAPES__);
+    Cleanup:
+        if (__OUTPUT_STREAM__)
+            fclose(__OUTPUT_STREAM__);
 
-    free(__SYNTAX_TAPES__);
-    free(__TOKENS__.Data);
-    free(Source);
+        if (__SYNTAX_TAPES_SEMANTICS_SYSTEM__)
+            DestroyContext(__SYNTAX_TAPES_SEMANTICS_SYSTEM__);
 
-    int __RESULT__ = __FAILED__ ? 1 : 0;
+        if (__SYNTAX_TAPES__) {
+            SSDestroy(__SYNTAX_TAPES__);
 
-    if (!__FAILED__) {
-        if (__CLI__.EmitC)
-            printf("Generated C source: %s\n", __GENERATED_C_FILE__);
-        else
-            __RESULT__ = CompileCSource(__GENERATED_C_FILE__, __EXECUTABLE_FILE__, __CLI__.CompilerName, __CLI__.Debug);
-    }
+            free(__SYNTAX_TAPES__);
+        }
 
-    if (__BUILD__.Path) {
-        if (__BUILD__.Keep)
-            printf("Kept build directory: %s\n", __BUILD__.Path);
-        else if (__RESULT__ != 0 && __WROTE_C__)
-            fprintf(stderr, "Koboi: the build directory is removed after a failed build; pass --keep-temp to inspect the generated C\n");
+        if (__FILES__) {
+            for (int i = 0; i < __CLI__.InputCount; i++) {
+                if (__FILES__[i].Program) {
+                    SSDestroy(__FILES__[i].Program);
 
-        int __KEPT__ = __BUILD__.Keep;
+                    free(__FILES__[i].Program);
+                }
 
-        if (!DirectoryDestroy(&__BUILD__))
-            fprintf(stderr, "Koboi: warning: %s\n", LastError());
-        else if (__CLI__.Verbose && !__KEPT__)
-            printf("Removed build directory\n");
-    }
+                free(__FILES__[i].Tokens.Data);
+                free(__FILES__[i].Source);
+            }
+        }
 
-    free(__GENERATED_C_FILE__);
-    free(__GENERATED_C_DIRECTORY__);
-    free(__C_OUTPUT_FILE__);
-    free(__EXECUTABLE_FILE__);
+        free(__SS_PROGRAMS__);
+        free(__FILES__);
+
+        if (__DIAGNOSTICS__)
+            DiagnosticsDestroy(__DIAGNOSTICS__);
+
+        int __RESULT__ = __FAILED__ ? 1 : 0;
+
+        if (!__FAILED__) {
+            if (__CLI__.EmitC)
+                printf("Generated C source: %s\n", __GENERATED_C_FILE__);
+            else
+                __RESULT__ = CompileCSource(__GENERATED_C_FILE__, __EXECUTABLE_FILE__, __CLI__.CompilerName, __CLI__.Debug);
+        }
+
+        if (__BUILD__.Path) {
+            if (__BUILD__.Keep)
+                printf("Kept build directory: %s\n", __BUILD__.Path);
+            else if (__RESULT__ != 0 && __WROTE_C__)
+                fprintf(stderr, "Koboi: the build directory is removed after a failed build; pass --keep-temp to inspect the generated C\n");
+
+            int __KEPT__ = __BUILD__.Keep;
+
+            if (!DirectoryDestroy(&__BUILD__))
+                fprintf(stderr, "Koboi: warning: %s\n", LastError());
+            else if (__CLI__.Verbose && !__KEPT__)
+                printf("Removed build directory\n");
+        }
+
+        free(__GENERATED_C_FILE__);
+        free(__GENERATED_C_DIRECTORY__);
+        free(__C_OUTPUT_FILE__);
+        free(__EXECUTABLE_FILE__);
 
     return __RESULT__;
 }

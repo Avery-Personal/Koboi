@@ -10,7 +10,7 @@ void CLIPrintHelp(const char *ProgramName) {
         "Usage: %s [OPTIONS] <INPUT>\n"
         "\n"
         "Arguments:\n"
-        "  INPUT                  Koboi source file\n"
+        "  INPUT                  Koboi source file(s)\n"
         "\n"
         "Options:\n"
         "  -o, --output FILE    ┃  Specify output location\n"
@@ -18,8 +18,8 @@ void CLIPrintHelp(const char *ProgramName) {
         "      --no-compile     ┃  Disable automatic C compilation\n"
         "      --compiler NAME  ┃  Select C compiler\n"
         "      --cc NAME        ┃  Alias for --compiler\n"
+        "  -k, --keep-temp      ┃  Keep temporary build directory\n"
         "  -g                   ┃  Enable debug information\n"
-        "  -k, --keep-temp      ┃  Keep temporary build\n"
         "  -v, --verbose        ┃  Enable verbose output\n"
         "  -h, --help           ┃  Display this help message\n"
         "      --version        ┃  Display compiler version\n"
@@ -44,6 +44,7 @@ CLIResult CLIParseArguments(int argc, char **argv, CLIOptions *Options) {
 
     *Options = (CLIOptions) {
         .InputFile = NULL,
+        .InputCount = 0,
         .OutputFile = NULL,
         .CompilerName = NULL,
         .EmitC = 0,
@@ -103,6 +104,12 @@ CLIResult CLIParseArguments(int argc, char **argv, CLIOptions *Options) {
             continue;
         }
 
+        if (!PositionalOnly && (strcmp(Argument, "-k") == 0 || strcmp(Argument, "--keep-temp") == 0)) {
+            Options -> KeepTemp = 1;
+            
+            continue;
+        }
+
         if (!PositionalOnly && strcmp(Argument, "-g") == 0) {
             Options -> Debug = 1;
 
@@ -114,26 +121,31 @@ CLIResult CLIParseArguments(int argc, char **argv, CLIOptions *Options) {
 
             continue;
         }
-
-        if (!PositionalOnly && (strcmp(Argument, "-k") == 0 || strcmp(Argument, "--keep-temp") == 0)) {
-            Options -> KeepTemp = 1;
-
-            continue;
-        }
-
+        
         if (!PositionalOnly && Argument[0] == '-') {
             fprintf(stderr, "Koboi: unknown option '%s'\n", Argument);
 
             return CLI_RESULT_ERROR;
         }
 
-        if (Options -> InputFile) {
-            fprintf(stderr, "Koboi: unexpected additional input '%s'\n", Argument);
+        if (Options -> InputCount >= CLI_MAX_INPUTS) {
+            fprintf(stderr, "Koboi: too many input files (the limit is %d)\n", CLI_MAX_INPUTS);
 
             return CLI_RESULT_ERROR;
         }
 
-        Options -> InputFile = Argument;
+        for (int j = 0; j < Options -> InputCount; j++) {
+            if (strcmp(Options -> InputFiles[j], Argument) == 0) {
+                fprintf(stderr, "Koboi: input file '%s' was given more than once\n", Argument);
+
+                return CLI_RESULT_ERROR;
+            }
+        }
+
+        Options -> InputFiles[Options -> InputCount++] = Argument;
+
+        if (!Options -> InputFile)
+            Options -> InputFile = Argument;
     }
 
     if (!Options -> InputFile) {

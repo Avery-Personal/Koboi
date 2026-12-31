@@ -126,6 +126,8 @@
         SSOperand Source1;
         SSOperand Source2;
 
+        uint32_t FileID;
+
         uint32_t Line;
         uint32_t Column;
 
@@ -152,11 +154,19 @@
         SSProgram *Program;
 
         SSLoop LoopStack[LOOP_STACK_MAX];
-
         size_t LoopDepth;
 
         uint32_t CurrentScope;
         uint32_t NextScope;
+
+        uint32_t FileID;
+
+        uint32_t CurrentLine;
+        uint32_t CurrentColumn;
+        uint32_t CurrentOffset;
+
+        int TemporaryCounter;
+        int ErrorCount;
 
         int PanicMode;
     } SSContext;
@@ -166,8 +176,6 @@
 
     SSContext *SSContextCreate(TokenStream *Tokens, SSProgram *Program);
     void SSContextDestroy(SSContext *Context);
-
-    static void Emit(SSProgram *Program, SSOp Op, SSOperand Destination, SSOperand S1, SSOperand S2);
 
     SSOperand OperandNone(void);
     SSOperand OperandVariable(const char *Name, uint32_t Length);
@@ -224,7 +232,8 @@
 
     int LowerOwnership(SSContext *Context);
 
-    SSProgram *LowerSS(TokenStream *Tokens);
+    SSProgram *SSMerge(SSProgram **Programs, size_t Count);
+    SSProgram *LowerSS(TokenStream *Tokens, uint32_t FileID);
 
     void SSOperandToString(SSOperand Op, char *Buffer, size_t Size);
     void SSPrintInstruction(SSInstruction *Instruction, size_t Index);

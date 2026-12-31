@@ -25,6 +25,12 @@
         int Failed;
 
         char LastError[256];
+
+        DiagnosticEngine *const *FileDiagnostics;
+        const char *const *FileNames;
+
+        size_t FileCount;
+        uint32_t CurrentFile;
     } CodegenContext;
 
     CodegenContext *CodegenCreate(CodegenConfiguration Configuration, FILE *Output);
@@ -33,6 +39,8 @@
     const char *CodegenRuntimeHeaderPath();
 
     int CodegenGenerate(CodegenContext *Context, SSProgram *Program);
+
+    void CodegenSetFiles(CodegenContext *Context, DiagnosticEngine *const *Diagnostics, const char *const *Names, size_t Count);
 
     void CodegenSetDiagnostics(CodegenContext *Context, DiagnosticEngine *Diagnostics);
     const char *CodegenGetLastError(const CodegenContext *Context);
